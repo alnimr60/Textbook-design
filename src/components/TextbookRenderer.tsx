@@ -1,0 +1,2808 @@
+import React, { useMemo, useRef, useState, useLayoutEffect } from 'react';
+import {
+  Info,
+  BookOpen,
+  CheckCircle2,
+  Lightbulb,
+  FileText,
+  AlertTriangle,
+  Compass,
+  ListOrdered,
+  Quote,
+  Sparkles,
+  TrendingUp,
+  Calculator,
+  HelpCircle,
+  Check,
+  X,
+  Table as TableIcon,
+  ArrowRight,
+  RotateCcw,
+  GitBranch
+} from 'lucide-react';
+import { ChapterMetadata, ParsedBlock, TextbookConfig, CalloutType, CitationStyle, HierarchyTreeNode, FlowChartNode } from '../types';
+import { THEMES, FONT_PAIRS, PAGE_SPECS, PAPER_TONES } from '../utils/themeData';
+import { paginateBlocks, MeasuredLayoutMetrics } from '../utils/paginator';
+import { sanitizeInlineText } from '../utils/aiCleaner';
+
+export interface TextbookRendererProps {
+  metadata: ChapterMetadata;
+  blocks: ParsedBlock[];
+  config: TextbookConfig;
+  mode?: 'sheets' | 'fluid-mobile';
+}
+
+export const PAGE_DIMENSIONS: Record<string, { width: number; height: number }> = {
+  'A4': { width: 794, height: 1123 },
+  'Letter': { width: 816, height: 1056 },
+  'Textbook': { width: 700, height: 1000 },
+  'CrownQuarto': { width: 714, height: 930 },
+  'TradePaperback': { width: 620, height: 930 }
+};
+
+const CALLOUT_ICONS: Record<CalloutType, React.FC<{ className?: string; style?: React.CSSProperties }>> = {
+  'note': Info,
+  'definition': BookOpen,
+  'key-takeaway': CheckCircle2,
+  'example': Lightbulb,
+  'case-study': FileText,
+  'warning': AlertTriangle,
+  'theorem': Compass,
+  'summary': ListOrdered,
+  'so-what': Sparkles
+};
+
+function areMetricsEqual(a: MeasuredLayoutMetrics, b: MeasuredLayoutMetrics): boolean {
+  if (a.headerHeight !== b.headerHeight || a.innerPageHeight !== b.innerPageHeight) {
+    return false;
+  }
+  const aKeys = Object.keys(a.blockHeights);
+  const bKeys = Object.keys(b.blockHeights);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const k of aKeys) {
+    if (a.blockHeights[k] !== b.blockHeights[k]) return false;
+  }
+  const aList = a.listItemHeights || {};
+  const bList = b.listItemHeights || {};
+  const aListKeys = Object.keys(aList);
+  const bListKeys = Object.keys(bList);
+  if (aListKeys.length !== bListKeys.length) return false;
+  for (const k of aListKeys) {
+    const arrA = aList[k] || [];
+    const arrB = bList[k] || [];
+    if (arrA.length !== arrB.length) return false;
+    for (let i = 0; i < arrA.length; i++) {
+      if (arrA[i] !== arrB[i]) return false;
+    }
+  }
+  return true;
+}
+
+export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
+  metadata,
+  blocks,
+  config,
+  mode = 'sheets'
+}) => {
+  const theme = THEMES[config.theme] || THEMES['oxford-classic'];
+  const fontPair = FONT_PAIRS.find((f) => f.id === config.fontFamily) || FONT_PAIRS[0];
+
+  const headingFont = fontPair.header;
+  const bodyFont = fontPair.body;
+
+  // Separate quotes/epigraph at top from main body if present
+  const firstBlock = blocks[0];
+  const isTopEpigraph = firstBlock && firstBlock.type === 'quote';
+  const bodyBlocks = isTopEpigraph ? blocks.slice(1) : blocks;
+
+  const dimensions = PAGE_DIMENSIONS[config.pageFormat] || PAGE_DIMENSIONS['A4'];
+  const paperBg = config.paperTone
+    ? (PAPER_TONES.find((p) => p.id === config.paperTone)?.bg || theme.bgColor)
+    : theme.bgColor;
+
+  const fontSizeClass =
+    config.fontSize === 'sm'
+      ? 'text-[12.5px] leading-[1.6]'
+      : config.fontSize === 'lg'
+      ? 'text-[15.5px] leading-[1.75]'
+      : 'text-[14px] leading-[1.65]';
+
+  const measureRef = useRef<HTMLDivElement | null>(null);
+  const [measuredState, setMeasuredState] = useState<{ key: string; metrics: MeasuredLayoutMetrics } | null>(null);
+
+  const measureKey = useMemo(() => {
+    const blockSig = bodyBlocks.map((b) => `${b.id}:${b.type}:${(b.rawText || '').length}`).join('|');
+    return [
+      config.pageFormat,
+      config.columnLayout,
+      config.fontFamily,
+      config.fontSize,
+      config.textAlignment,
+      config.enableDropCap ? '1' : '0',
+      config.enableRunningHeader ? '1' : '0',
+      config.enableRunningFooter ? '1' : '0',
+      config.showDecorators ? '1' : '0',
+      config.tableStyle || 'booktabs',
+      config.citationStyle || 'superscript',
+      metadata.chapterNumber,
+      metadata.chapterTitle,
+      metadata.chapterSubtitle || '',
+      isTopEpigraph ? firstBlock?.rawText || '' : '',
+      blockSig
+    ].join('::');
+  }, [bodyBlocks, config, metadata.chapterNumber, metadata.chapterTitle, metadata.chapterSubtitle, isTopEpigraph, firstBlock?.rawText]);
+
+  useLayoutEffect(() => {
+    if (mode !== 'sheets') return;
+    let cancelled = false;
+
+    const runMeasurement = () => {
+      if (cancelled) return;
+      const root = measureRef.current;
+      if (!root) return;
+
+      const runningHeaderEl = root.querySelector('[data-measure-running-header]');
+      const runningFooterEl = root.querySelector('[data-measure-running-footer]');
+      const chapterHeaderEl = root.querySelector('[data-measure-chapter-header]');
+
+      const runningHeaderH = runningHeaderEl
+        ? Math.ceil(runningHeaderEl.getBoundingClientRect().height + 16) // mb-4
+        : 0;
+      const runningFooterH = runningFooterEl
+        ? Math.ceil(runningFooterEl.getBoundingClientRect().height)
+        : 0;
+      const innerPageHeight = Math.max(300, dimensions.height - 96 - runningHeaderH - runningFooterH);
+
+      const headerHeight = chapterHeaderEl
+        ? Math.ceil(chapterHeaderEl.getBoundingClientRect().height + 16) // mb-4
+        : undefined;
+
+      const blockHeights: Record<string, number> = {};
+      const listItemHeights: Record<string, number[]> = {};
+
+      const blockEls = root.querySelectorAll('[data-measure-block]');
+      blockEls.forEach((el) => {
+        const blockId = el.getAttribute('data-measure-block');
+        if (!blockId) return;
+        const rectH = Math.ceil(el.getBoundingClientRect().height);
+        if (rectH > 0) {
+          blockHeights[blockId] = rectH;
+        }
+        const itemEls = Array.from(el.querySelectorAll('[data-measure-list-item]')) as Element[];
+        if (itemEls.length > 0) {
+          listItemHeights[blockId] = itemEls.map((itemEl) =>
+            Math.ceil(itemEl.getBoundingClientRect().height + 4) // space-y-1 gap
+          );
+        }
+      });
+
+      const nextMetrics: MeasuredLayoutMetrics = {
+        headerHeight,
+        innerPageHeight,
+        blockHeights,
+        listItemHeights
+      };
+
+      setMeasuredState((prev) => {
+        if (prev && prev.key === measureKey && areMetricsEqual(prev.metrics, nextMetrics)) {
+          return prev;
+        }
+        return { key: measureKey, metrics: nextMetrics };
+      });
+    };
+
+    runMeasurement();
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && measureRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        if (!cancelled) {
+          runMeasurement();
+        }
+      });
+      resizeObserver.observe(measureRef.current);
+    }
+
+    const handleFontDone = () => {
+      if (!cancelled) {
+        runMeasurement();
+      }
+    };
+
+    if (typeof document !== 'undefined' && document.fonts) {
+      if (document.fonts.ready) {
+        document.fonts.ready.then(handleFontDone);
+      }
+      document.fonts.addEventListener?.('loadingdone', handleFontDone);
+    }
+
+    return () => {
+      cancelled = true;
+      resizeObserver?.disconnect();
+      if (typeof document !== 'undefined' && document.fonts) {
+        document.fonts.removeEventListener?.('loadingdone', handleFontDone);
+      }
+    };
+  }, [mode, measureKey, dimensions.height]);
+
+  const activeMetrics = measuredState?.key === measureKey ? measuredState.metrics : undefined;
+
+  // Paginate blocks into clean pages using measured DOM heights when ready
+  const pages = useMemo(() => {
+    return paginateBlocks(
+      bodyBlocks,
+      config,
+      Boolean(metadata.chapterSubtitle),
+      Boolean(isTopEpigraph),
+      activeMetrics
+    );
+  }, [bodyBlocks, config, metadata.chapterSubtitle, isTopEpigraph, activeMetrics]);
+
+  const totalPages = pages.length;
+
+  // Fluid Mobile Stream Mode
+  if (mode === 'fluid-mobile') {
+    return (
+      <div
+        className="w-full max-w-xl mx-auto rounded-xl p-4 sm:p-6 shadow-sm border border-neutral-200/80 text-neutral-900"
+        style={{
+          backgroundColor: paperBg,
+          fontFamily: bodyFont,
+          '--theme-primary': theme.primaryColor
+        } as React.CSSProperties}
+      >
+        <header
+          className="mb-6 text-center relative border-b pb-5"
+          style={{ borderColor: theme.borderColor }}
+        >
+          <div className="flex items-center justify-center gap-2 mb-2">
+            <span
+              className="text-[11px] font-bold tracking-[0.2em] uppercase px-2.5 py-0.5 rounded"
+              style={{
+                color: theme.primaryColor,
+                backgroundColor: theme.badgeBg,
+                fontFamily: headingFont
+              }}
+            >
+              {metadata.chapterNumber}
+            </span>
+          </div>
+
+          <h1
+            className="text-xl sm:text-2xl font-bold tracking-tight mb-1.5 text-neutral-900 leading-tight"
+            style={{ fontFamily: headingFont, color: theme.primaryColor }}
+          >
+            {metadata.chapterTitle}
+          </h1>
+
+          {metadata.chapterSubtitle && (
+            <p
+              className="text-xs italic text-neutral-600 max-w-md mx-auto font-serif"
+              style={{ color: theme.secondaryColor }}
+            >
+              {metadata.chapterSubtitle}
+            </p>
+          )}
+
+          {isTopEpigraph && (
+            <div
+              className="mt-3.5 mx-auto max-w-md p-3 rounded-lg text-left border-l-4 italic text-xs"
+              style={{
+                backgroundColor: theme.cardBgColor,
+                borderColor: theme.secondaryColor
+              }}
+            >
+              <p className="text-neutral-700 leading-relaxed">
+                {firstBlock.rawText}
+              </p>
+              {firstBlock.author && (
+                <p
+                  className="text-[10px] font-sans font-semibold text-right mt-1 not-italic tracking-wider uppercase"
+                  style={{ color: theme.primaryColor }}
+                >
+                  — {firstBlock.author}
+                </p>
+              )}
+            </div>
+          )}
+        </header>
+
+        <div className={`w-full space-y-3 ${config.textAlignment === 'justify' ? 'text-justify' : 'text-left'} ${fontSizeClass}`}>
+          {bodyBlocks.map((block, idx) => (
+            <React.Fragment key={block.id || idx}>
+              {renderBlock(block, config, theme, headingFont, idx, true)}
+            </React.Fragment>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const innerSheetWidth = dimensions.width - 112;
+  const twoColMeasureWidth = Math.floor((innerSheetWidth - 28) / 2);
+
+  return (
+    <div className="flex flex-col items-center gap-8 w-full print:gap-0 print:m-0 print:p-0 print:block">
+      {/* Off-screen DOM Measurement Mirror for Exact Line & Block Heights (Never Printed or PDF-Exported) */}
+      <div
+        ref={measureRef}
+        aria-hidden="true"
+        className="textbook-measure-sheet no-print print:hidden fixed top-0 left-[-99999px] pointer-events-none opacity-0 select-none flex flex-col"
+        style={{
+          width: `${dimensions.width}px`,
+          boxSizing: 'border-box',
+          padding: '48px 56px 48px 56px',
+          fontFamily: bodyFont,
+          WebkitTextSizeAdjust: 'none',
+          textSizeAdjust: 'none',
+          '--theme-primary': theme.primaryColor
+        } as React.CSSProperties}
+      >
+        {config.enableRunningHeader && (
+          <div
+            data-measure-running-header
+            className="flex items-center justify-between gap-4 border-b pb-2 pt-0.5 mb-4 text-[10.5px] leading-normal uppercase tracking-widest text-neutral-400 font-sans border-neutral-200 shrink-0"
+          >
+            <span className="font-semibold text-neutral-500 leading-normal">
+              {metadata.chapterNumber}
+            </span>
+            <span className="font-mono text-neutral-500 font-bold shrink-0 leading-normal">
+              Page 1 of {totalPages}
+            </span>
+          </div>
+        )}
+
+        <header
+          data-measure-chapter-header
+          className="mb-4 text-center relative border-b pb-4 shrink-0"
+          style={{ borderColor: theme.borderColor }}
+        >
+          <div className="flex items-center justify-center gap-3 mb-2">
+            {config.showDecorators && (
+              <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+            )}
+            <span
+              className="text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
+              style={{
+                color: theme.primaryColor,
+                backgroundColor: theme.badgeBg,
+                fontFamily: headingFont
+              }}
+            >
+              {metadata.chapterNumber}
+            </span>
+            {config.showDecorators && (
+              <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+            )}
+          </div>
+
+          <h1
+            className="text-3xl font-bold tracking-tight mb-2 text-neutral-900 leading-tight"
+            style={{ fontFamily: headingFont, color: theme.primaryColor }}
+          >
+            {metadata.chapterTitle}
+          </h1>
+
+          {metadata.chapterSubtitle && (
+            <p
+              className="text-sm italic text-neutral-600 max-w-2xl mx-auto font-serif"
+              style={{ color: theme.secondaryColor }}
+            >
+              {metadata.chapterSubtitle}
+            </p>
+          )}
+
+          {isTopEpigraph && (
+            <div
+              className="mt-3 mx-auto max-w-xl p-3 rounded-lg text-left border-l-4 italic text-xs"
+              style={{
+                backgroundColor: theme.cardBgColor,
+                borderColor: theme.secondaryColor
+              }}
+            >
+              <div className="flex items-start gap-2">
+                <Quote className="w-3.5 h-3.5 shrink-0 text-neutral-400 mt-0.5" />
+                <div>
+                  <p className="text-neutral-700 leading-relaxed">
+                    {firstBlock.rawText}
+                  </p>
+                  {firstBlock.author && (
+                    <p
+                      className="text-[10px] font-sans font-semibold text-right mt-1 not-italic tracking-wider uppercase"
+                      style={{ color: theme.primaryColor }}
+                    >
+                      — {firstBlock.author}
+                    </p>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+        </header>
+
+        <div
+          className={`${
+            config.columnLayout === 'two-column'
+              ? ''
+              : config.columnLayout === 'margin-layout'
+              ? 'max-w-2xl mx-auto w-full pl-4 border-l-2 border-neutral-100'
+              : 'max-w-2xl mx-auto w-full'
+          } ${config.textAlignment === 'justify' ? 'text-justify' : 'text-left'} ${fontSizeClass}`}
+          style={config.columnLayout === 'two-column' ? { width: `${twoColMeasureWidth}px` } : undefined}
+        >
+          {bodyBlocks.map((block, idx) => (
+            <div key={block.id || idx} data-measure-block={block.id} className="flow-root">
+              {renderBlock(block, config, theme, headingFont, idx)}
+            </div>
+          ))}
+        </div>
+
+        {config.enableRunningFooter && (
+          <div
+            data-measure-running-footer
+            className="mt-auto pt-2 pb-0.5 border-t flex items-center justify-between gap-4 text-[10.5px] leading-normal text-neutral-400 font-sans border-neutral-200 shrink-0"
+          >
+            <span className="leading-normal">
+              {(metadata.chapterTitle || '').length > 52
+                ? `${metadata.chapterTitle.slice(0, 50).trim()}…`
+                : metadata.chapterTitle}
+            </span>
+            <div className="flex items-center gap-1.5 shrink-0 leading-normal">
+              <span aria-hidden="true" className="font-bold leading-none" style={{ color: theme.primaryColor }}>
+                •
+              </span>
+              <span className="font-semibold text-neutral-600 leading-normal">Textbook Edition</span>
+            </div>
+            <span className="font-mono text-neutral-500 font-bold shrink-0 leading-normal">1</span>
+          </div>
+        )}
+      </div>
+
+      {pages.map((page) => {
+        const isFirstPage = page.pageNumber === 1;
+
+        return (
+          <div
+            key={page.pageNumber}
+            className="textbook-page-sheet bg-white text-neutral-900 rounded-sm shadow-xl shadow-black/10 border border-[#D4D4CC] relative flex flex-col justify-between print:shadow-none! print:border-none!"
+            style={{
+              width: `${dimensions.width}px`,
+              minHeight: `${dimensions.height}px`,
+              height: `${dimensions.height}px`,
+              maxHeight: `${dimensions.height}px`,
+              boxSizing: 'border-box',
+              padding: '48px 56px 48px 56px',
+              backgroundColor: paperBg,
+              fontFamily: bodyFont,
+              overflow: 'hidden',
+              position: 'relative',
+              WebkitTextSizeAdjust: 'none',
+              textSizeAdjust: 'none',
+              '--theme-primary': theme.primaryColor
+            } as React.CSSProperties}
+          >
+            {/* Top Running Header */}
+            {config.enableRunningHeader && (() => {
+              const headerLabel = isFirstPage
+                ? metadata.chapterNumber
+                : `${metadata.chapterNumber} • ${metadata.chapterTitle}`;
+              const safeHeaderLabel =
+                headerLabel.length > 62 ? `${headerLabel.slice(0, 60).trim()}…` : headerLabel;
+              return (
+                <div className="flex items-center justify-between gap-4 border-b pb-2 pt-0.5 mb-4 text-[10.5px] leading-normal uppercase tracking-widest text-neutral-400 font-sans border-neutral-200 shrink-0">
+                  <span className="font-semibold text-neutral-500 leading-normal">
+                    {safeHeaderLabel}
+                  </span>
+                  <span className="font-mono text-neutral-500 font-bold shrink-0 leading-normal">
+                    Page {page.pageNumber} of {totalPages}
+                  </span>
+                </div>
+              );
+            })()}
+
+            {/* Page Content Stream */}
+            <div className="flex-1 flex flex-col min-h-0 overflow-hidden">
+              {/* Chapter Opener (Only on First Page) */}
+              {isFirstPage && (
+                <header
+                  className="mb-4 text-center relative border-b pb-4 shrink-0"
+                  style={{ borderColor: theme.borderColor }}
+                >
+                  {/* Chapter Badge */}
+                  <div className="flex items-center justify-center gap-3 mb-2">
+                    {config.showDecorators && (
+                      <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+                    )}
+                    <span
+                      className="text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
+                      style={{
+                        color: theme.primaryColor,
+                        backgroundColor: theme.badgeBg,
+                        fontFamily: headingFont
+                      }}
+                    >
+                      {metadata.chapterNumber}
+                    </span>
+                    {config.showDecorators && (
+                      <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+                    )}
+                  </div>
+
+                  {/* Chapter Main Title */}
+                  <h1
+                    className="text-3xl font-bold tracking-tight mb-2 text-neutral-900 leading-tight"
+                    style={{ fontFamily: headingFont, color: theme.primaryColor }}
+                  >
+                    {metadata.chapterTitle}
+                  </h1>
+
+                  {/* Subtitle */}
+                  {metadata.chapterSubtitle && (
+                    <p
+                      className="text-sm italic text-neutral-600 max-w-2xl mx-auto font-serif"
+                      style={{ color: theme.secondaryColor }}
+                    >
+                      {metadata.chapterSubtitle}
+                    </p>
+                  )}
+
+                  {/* Top Epigraph / Quote */}
+                  {isTopEpigraph && (
+                    <div
+                      className="mt-3 mx-auto max-w-xl p-3 rounded-lg text-left border-l-4 italic text-xs"
+                      style={{
+                        backgroundColor: theme.cardBgColor,
+                        borderColor: theme.secondaryColor
+                      }}
+                    >
+                      <div className="flex items-start gap-2">
+                        <Quote className="w-3.5 h-3.5 shrink-0 text-neutral-400 mt-0.5" />
+                        <div>
+                          <p className="text-neutral-700 leading-relaxed">
+                            {firstBlock.rawText}
+                          </p>
+                          {firstBlock.author && (
+                            <p
+                              className="text-[10px] font-sans font-semibold text-right mt-1 not-italic tracking-wider uppercase"
+                              style={{ color: theme.primaryColor }}
+                            >
+                              — {firstBlock.author}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  )}
+                </header>
+              )}
+
+              {/* Main Content Flow for this page */}
+              <div
+                className={`w-full flex-1 overflow-hidden ${
+                  config.columnLayout === 'two-column'
+                    ? 'columns-2 gap-7'
+                    : config.columnLayout === 'margin-layout'
+                    ? 'max-w-2xl mx-auto pl-4 border-l-2 border-neutral-100'
+                    : 'max-w-2xl mx-auto'
+                } ${config.textAlignment === 'justify' ? 'text-justify' : 'text-left'} ${fontSizeClass}`}
+              >
+                {page.blocks.map((block, idx) => {
+                  const globalIdx = isFirstPage ? idx : idx + 10;
+                  return (
+                    <React.Fragment key={block.id || idx}>
+                      {renderBlock(block, config, theme, headingFont, globalIdx)}
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Bottom Running Footer */}
+            {config.enableRunningFooter && (() => {
+              const titleText = metadata.chapterTitle || '';
+              const safeFooterTitle =
+                titleText.length > 52 ? `${titleText.slice(0, 50).trim()}…` : titleText;
+              return (
+                <div className="mt-auto pt-2 pb-0.5 border-t flex items-center justify-between gap-4 text-[10.5px] leading-normal text-neutral-400 font-sans border-neutral-200 shrink-0">
+                  <span className="leading-normal">{safeFooterTitle}</span>
+                  <div className="flex items-center gap-1.5 shrink-0 leading-normal">
+                    <span aria-hidden="true" className="font-bold leading-none" style={{ color: theme.primaryColor }}>
+                      •
+                    </span>
+                    <span className="font-semibold text-neutral-600 leading-normal">Textbook Edition</span>
+                  </div>
+                  <span className="font-mono text-neutral-500 font-bold shrink-0 leading-normal">{page.pageNumber}</span>
+                </div>
+              );
+            })()}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+function renderDropCapRichText(
+  text: string,
+  theme: typeof THEMES['oxford-classic'],
+  headingFont: string,
+  citationStyle: CitationStyle | string = 'superscript'
+): React.ReactNode {
+  const trimmed = (text || '').trimStart();
+  const plainMatch = trimmed.match(/^([A-Za-z])([\s\S]*)$/);
+  const boldMatch = !plainMatch ? trimmed.match(/^\*\*([A-Za-z])([\s\S]*)$/) : null;
+
+  let firstChar: string | null = null;
+  let restText = trimmed;
+
+  if (plainMatch) {
+    firstChar = plainMatch[1];
+    restText = plainMatch[2];
+  } else if (boldMatch) {
+    firstChar = boldMatch[1];
+    restText = `**${boldMatch[2]}`;
+  }
+
+  if (!firstChar) {
+    return renderRichText(text, theme, citationStyle);
+  }
+
+  return (
+    <>
+      <span
+        data-drop-cap="true"
+        className="float-left font-bold leading-[0.82] mr-[0.12em] mt-[0.06em] select-text"
+        style={{
+          fontSize: '3.1em',
+          color: theme.primaryColor,
+          fontFamily: headingFont
+        }}
+      >
+        {firstChar}
+      </span>
+      {renderRichText(restText, theme, citationStyle)}
+    </>
+  );
+}
+
+function renderRichText(
+  text: string,
+  theme: typeof THEMES['oxford-classic'],
+  citationStyle: CitationStyle | string = 'superscript'
+): React.ReactNode {
+  if (!text) return null;
+
+  // Sanitize inline LaTeX units, math symbols, unescaped backslashes and source tags
+  const cleanInput = sanitizeInlineText(text);
+
+  // Splits text by tokens: markdown links [label](url), **bold**, *italic*, `code`, ==mark==, citations [1] or [1, 2] or 【1†source】
+  const tokens = cleanInput.split(/(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*.*?\*\*|\*.*?\*|`.*?`|==.*?==|\[\^?\d+(?:[,\-–\s]+\d+)*\]|【\d+(?::\d+)?†source】|\[citation needed\])/g);
+
+  return tokens.map((part, i) => {
+    if (!part) return null;
+
+    // Markdown link [label](https://...)
+    const mdLinkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)$/);
+    if (mdLinkMatch) {
+      return (
+        <a
+          key={i}
+          href={mdLinkMatch[2]}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="underline decoration-dotted underline-offset-2 font-medium hover:opacity-80 transition-opacity"
+          style={{ color: theme.primaryColor }}
+          title={mdLinkMatch[2]}
+        >
+          {mdLinkMatch[1]}
+        </a>
+      );
+    }
+
+    // Citations [1], [2], [1-3], [^1], 【1†source】, [citation needed]
+    const citeMatch = part.match(/^\[\^?(\d+(?:[,\-–\s]+\d+)*)\]$/) || part.match(/^【(\d+(?::\d+)?)†source】$/) || (part === '[citation needed]' ? ['', 'ref'] : null);
+    if (citeMatch) {
+      if (citationStyle === 'hidden') {
+        return null;
+      }
+      const citeNum = citeMatch[1];
+      if (citationStyle === 'pill') {
+        return (
+          <span
+            key={i}
+            className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded text-[9px] font-mono font-bold uppercase tracking-wider select-none align-baseline border shadow-2xs"
+            style={{
+              backgroundColor: theme.badgeBg,
+              color: theme.primaryColor,
+              borderColor: `${theme.borderColor}80`
+            }}
+            title={`Citation [${citeNum}]`}
+          >
+            {citeNum}
+          </span>
+        );
+      }
+      if (citationStyle === 'bracket') {
+        return (
+          <span
+            key={i}
+            className="font-mono text-[0.88em] font-semibold px-0.5 mx-0.5 select-none opacity-80"
+            style={{ color: theme.primaryColor }}
+            title={`Citation [${citeNum}]`}
+          >
+            [{citeNum}]
+          </span>
+        );
+      }
+      // Default: Elegant Scholarly Superscript
+      return (
+        <sup
+          key={i}
+          className="inline-block text-[0.72em] font-sans font-bold leading-none px-0.5 mx-0.5 rounded select-none cursor-default align-super transition-colors hover:opacity-100 opacity-90"
+          style={{
+            color: theme.primaryColor,
+            backgroundColor: `${theme.badgeBg}`
+          }}
+          title={`Citation reference [${citeNum}]`}
+        >
+          [{citeNum}]
+        </sup>
+      );
+    }
+
+    if (part.startsWith('**') && part.endsWith('**') && part.length >= 4) {
+      return (
+        <strong key={i} className="font-bold text-neutral-950">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith('*') && part.endsWith('*') && part.length >= 2) {
+      return (
+        <em key={i} className="italic">
+          {part.slice(1, -1)}
+        </em>
+      );
+    }
+    if (part.startsWith('`') && part.endsWith('`') && part.length >= 2) {
+      return (
+        <code
+          key={i}
+          className="px-1 py-0.5 rounded text-[0.88em] font-mono border"
+          style={{
+            backgroundColor: `${theme.cardBgColor}ee`,
+            borderColor: `${theme.borderColor}80`,
+            color: theme.primaryColor
+          }}
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    if (part.startsWith('==') && part.endsWith('==') && part.length >= 4) {
+      return (
+        <mark
+          key={i}
+          className="px-1 py-0.5 rounded font-medium"
+          style={{
+            backgroundColor: `${theme.badgeBg}`,
+            color: theme.badgeText || theme.primaryColor
+          }}
+        >
+          {part.slice(2, -2)}
+        </mark>
+      );
+    }
+    return part;
+  });
+}
+
+const McqQuestionCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, headingFont, citationStyle = 'superscript', isMobileFluid = false }) => {
+  const [selectedLetter, setSelectedLetter] = React.useState<string | null>(null);
+  const [showAnswer, setShowAnswer] = React.useState<boolean>(Boolean(block.showSolutionByDefault));
+
+  React.useEffect(() => {
+    setShowAnswer(Boolean(block.showSolutionByDefault));
+  }, [block.showSolutionByDefault]);
+
+  const options = block.options || [];
+  const hasAnswer = Boolean(block.correctAnswer || block.explanation || options.some((o) => o.isCorrect));
+
+  return (
+    <div
+      className="my-3.5 p-3.5 rounded-sm border shadow-xs text-xs [break-inside:avoid] transition-all"
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: `${theme.borderColor}b0`
+      }}
+    >
+      {/* Header bar */}
+      <div
+        className="flex items-center justify-between pb-2 mb-2.5 border-b"
+        style={{ borderColor: `${theme.borderColor}60` }}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className="px-2 py-0.5 rounded text-[10.5px] font-mono font-bold uppercase tracking-wider"
+            style={{
+              backgroundColor: theme.badgeBg,
+              color: theme.primaryColor
+            }}
+          >
+            {block.questionNumber || 'MCQ'}
+          </span>
+          <span
+            className="text-[10px] uppercase tracking-wider font-bold font-sans"
+            style={{ color: theme.secondaryColor }}
+          >
+            Review Assessment
+          </span>
+        </div>
+
+        {hasAnswer && (
+          <button
+            type="button"
+            onClick={() => setShowAnswer(!showAnswer)}
+            className="text-[10px] font-sans font-medium px-2 py-0.5 rounded transition-colors cursor-pointer border print:hidden"
+            style={{
+              backgroundColor: showAnswer ? `${theme.primaryColor}15` : 'transparent',
+              borderColor: `${theme.borderColor}`,
+              color: theme.primaryColor
+            }}
+          >
+            {showAnswer ? 'Hide Solution' : 'Check Solution'}
+          </button>
+        )}
+      </div>
+
+      {/* Question Stem */}
+      <div
+        className={`font-medium ${isMobileFluid ? 'text-[12.5px] sm:text-[13px]' : 'text-[13px]'} leading-relaxed mb-3 text-neutral-900`}
+        style={{ fontFamily: headingFont }}
+      >
+        {renderRichText(block.questionText || block.rawText, theme, citationStyle)}
+      </div>
+
+      {/* Options List */}
+      <div className="space-y-1.5 font-sans">
+        {options.map((opt) => {
+          const isSelected = selectedLetter === opt.letter;
+          const isCorrect = Boolean(
+            opt.isCorrect ||
+              (block.correctAnswer && block.correctAnswer.toUpperCase() === opt.letter.toUpperCase())
+          );
+
+          let optionStyle: React.CSSProperties = {
+            backgroundColor: `${theme.bgColor}`,
+            borderColor: `${theme.borderColor}80`,
+            color: '#262626'
+          };
+          let badgeStyle: React.CSSProperties = {
+            backgroundColor: `${theme.borderColor}50`,
+            color: theme.primaryColor
+          };
+
+          if (showAnswer) {
+            if (isCorrect) {
+              optionStyle = {
+                backgroundColor: '#ecfdf5',
+                borderColor: '#10b981',
+                color: '#064e3b'
+              };
+              badgeStyle = {
+                backgroundColor: '#10b981',
+                color: '#ffffff'
+              };
+            } else if (isSelected && !isCorrect) {
+              optionStyle = {
+                backgroundColor: '#fff1f2',
+                borderColor: '#f43f5e',
+                color: '#881337'
+              };
+              badgeStyle = {
+                backgroundColor: '#f43f5e',
+                color: '#ffffff'
+              };
+            }
+          } else if (isSelected) {
+            optionStyle = {
+              backgroundColor: `${theme.badgeBg}`,
+              borderColor: theme.primaryColor,
+              color: theme.primaryColor
+            };
+            badgeStyle = {
+              backgroundColor: theme.primaryColor,
+              color: '#ffffff'
+            };
+          }
+
+          return (
+            <div
+              key={opt.letter}
+              onClick={() => setSelectedLetter(opt.letter)}
+              className="flex items-start gap-2.5 p-2 rounded-sm border cursor-pointer transition-all hover:brightness-98 select-none"
+              style={optionStyle}
+            >
+              <div
+                className="w-5 h-5 rounded-full flex items-center justify-center font-mono font-bold text-[10.5px] shrink-0 mt-0.5"
+                style={badgeStyle}
+              >
+                {opt.letter}
+              </div>
+              <div className={`flex-1 ${isMobileFluid ? 'text-[11.5px] sm:text-[12px]' : 'text-[12px]'} leading-relaxed pt-0.5`}>
+                {renderRichText(opt.text, theme, citationStyle)}
+              </div>
+              {showAnswer && isCorrect && (
+                <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded shrink-0 flex items-center gap-1">
+                  <Check className="w-3 h-3" /> Correct
+                </span>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Answer & Explanation Box */}
+      {(showAnswer || block.explanation) && (
+        <div
+          className={`mt-3 p-2.5 rounded-sm border text-[11px] leading-relaxed ${
+            showAnswer ? 'block' : 'hidden print:block'
+          }`}
+          style={{
+            backgroundColor: `${theme.badgeBg}80`,
+            borderColor: `${theme.borderColor}`
+          }}
+        >
+          <div className="flex items-center gap-1.5 font-bold font-sans uppercase tracking-wider text-[9.5px] mb-1 text-emerald-800">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+            <span>
+              Official Answer: Option{' '}
+              {block.correctAnswer || options.find((o) => o.isCorrect)?.letter || 'Key'}
+            </span>
+          </div>
+          {block.explanation && (
+            <div className="text-neutral-700 font-serif italic">
+              {renderRichText(block.explanation, theme, citationStyle)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const OpenQuestionCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  citationStyle?: CitationStyle;
+}> = ({ block, theme, headingFont, citationStyle = 'superscript' }) => {
+  return (
+    <div
+      className="my-3.5 p-3 rounded-sm border shadow-xs text-xs [break-inside:avoid]"
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: `${theme.borderColor}a0`
+      }}
+    >
+      <div
+        className="flex items-center gap-1.5 pb-1.5 mb-2 border-b"
+        style={{ borderColor: `${theme.borderColor}60` }}
+      >
+        <HelpCircle className="w-3.5 h-3.5 shrink-0" style={{ color: theme.primaryColor }} />
+        <span
+          className="text-[11px] font-bold uppercase tracking-wider font-sans"
+          style={{ color: theme.primaryColor }}
+        >
+          {block.questionNumber || 'Review Problem'}
+        </span>
+        <span className="text-[9.5px] text-neutral-400 uppercase tracking-wider font-mono ml-auto">
+          Analytical Inquiry
+        </span>
+      </div>
+
+      <div
+        className="font-medium text-[12.5px] leading-relaxed text-neutral-900 mb-2 font-serif"
+        style={{ fontFamily: headingFont }}
+      >
+        {renderRichText(block.questionText || block.rawText, theme, citationStyle)}
+      </div>
+
+      {block.hintOrAnswer && (
+        <div
+          className="mt-2 p-2 rounded border text-[11px] text-neutral-700 font-serif italic bg-white/60"
+          style={{ borderColor: `${theme.borderColor}80` }}
+        >
+          <span className="font-sans font-bold text-[9.5px] uppercase tracking-wider not-italic block mb-0.5 text-neutral-500">
+            Guiding Rationale & Solution Points
+          </span>
+          {renderRichText(block.hintOrAnswer, theme, citationStyle)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const AnswerKeyEntryCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, citationStyle = 'superscript', isMobileFluid = false }) => {
+  return (
+    <div
+      className="my-2 p-2.5 rounded-sm border text-xs [break-inside:avoid]"
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: `${theme.borderColor}90`
+      }}
+    >
+      <div className="flex items-center flex-wrap gap-2 mb-1">
+        <span
+          className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider shrink-0"
+          style={{
+            backgroundColor: theme.badgeBg,
+            color: theme.primaryColor
+          }}
+        >
+          {block.questionNumber || 'Question'}
+        </span>
+        <div className={`font-sans font-semibold ${isMobileFluid ? 'text-[11px] sm:text-[11.5px]' : 'text-[11.5px]'} text-emerald-800 flex items-center gap-1.5`}>
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+          <span>Correct Answer: {renderRichText(block.rawText, theme, citationStyle)}</span>
+        </div>
+      </div>
+      {block.explanation && (
+        <div className={`text-neutral-700 font-serif ${isMobileFluid ? 'text-[11px] sm:text-[11.5px]' : 'text-[11.5px]'} leading-relaxed pl-0.5`}>
+          <span className="font-sans font-semibold text-neutral-600 not-italic mr-1">Explanation:</span>
+          {renderRichText(block.explanation, theme, citationStyle)}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const TextbookTableCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  tableStyle?: 'booktabs' | 'striped' | 'minimal';
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, headingFont, tableStyle = 'booktabs', citationStyle = 'superscript', isMobileFluid = false }) => {
+  const tableData = block.tableData;
+  if (!tableData) return null;
+
+  const caption = tableData.caption || block.title;
+  const headers = tableData.headers || [];
+  const rows = tableData.rows || [];
+  const alignments = tableData.alignments || [];
+
+  const isBooktabs = tableStyle === 'booktabs';
+  const isStriped = tableStyle === 'striped';
+  const isKeyValueMatrix = Boolean(tableData.isKeyValueMatrix);
+  const colCount = Math.max(headers.length, rows[0]?.length || 0, 1);
+  const colWidths =
+    tableData.columnWidths && tableData.columnWidths.length === colCount
+      ? tableData.columnWidths
+      : Array.from({ length: colCount }, () => 100 / colCount);
+
+  return (
+    <div
+      className={`my-4 [break-inside:avoid] text-xs w-full`}
+      style={{
+        columnSpan: colCount >= 3 ? 'all' : undefined,
+        WebkitColumnSpan: colCount >= 3 ? 'all' : undefined
+      }}
+    >
+      {/* Table Caption Header */}
+      {caption && (
+        <div className="flex items-center justify-between gap-2 mb-1.5 px-0.5">
+          <div className="flex items-center gap-1.5">
+            <span
+              className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider"
+              style={{
+                backgroundColor: theme.badgeBg,
+                color: theme.primaryColor
+              }}
+            >
+              Table
+            </span>
+            <span
+              className="text-[12px] font-bold tracking-tight font-serif"
+              style={{ fontFamily: headingFont, color: theme.primaryColor }}
+            >
+              {caption.replace(/^Table\s*[\d\.]*[:\-–]?\s*/i, '')}
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Table Canvas with configurable book typography rules - NO scrollbars, clean text wrapping */}
+      <div
+        className={`w-full overflow-visible ${
+          isBooktabs ? 'border-none' : 'rounded-sm border shadow-xs'
+        }`}
+        style={{
+          borderColor: isBooktabs ? 'transparent' : `${theme.borderColor}b0`,
+          backgroundColor: isBooktabs ? 'transparent' : '#ffffff'
+        }}
+      >
+        <table
+          className="w-full text-left border-collapse table-fixed"
+          style={
+            isBooktabs
+              ? {
+                  borderTop: `2px solid ${theme.primaryColor}`,
+                  borderBottom: `2px solid ${theme.primaryColor}`
+                }
+              : undefined
+          }
+        >
+          {headers.length > 0 && (
+            <thead>
+              <tr
+                style={{
+                  backgroundColor: isBooktabs ? 'transparent' : `${theme.cardBgColor}`,
+                  borderBottom: `1.5px solid ${isBooktabs ? theme.primaryColor : theme.borderColor}`
+                }}
+              >
+                {headers.map((h, hIdx) => {
+                  const align = alignments[hIdx] || 'left';
+                  return (
+                    <th
+                      key={hIdx}
+                      className={`px-2 py-1.5 ${isMobileFluid ? 'text-[10px] sm:text-[10.5px]' : 'text-[10.5px]'} font-bold uppercase tracking-wider break-words hyphens-auto [overflow-wrap:anywhere] ${
+                        align === 'center'
+                          ? 'text-center'
+                          : align === 'right'
+                          ? 'text-right'
+                          : 'text-left'
+                      }`}
+                      style={{
+                        width: `${colWidths[hIdx]}%`,
+                        color: theme.primaryColor,
+                        borderRight:
+                          !isBooktabs && hIdx < headers.length - 1
+                            ? `1px solid ${theme.borderColor}40`
+                            : 'none'
+                      }}
+                    >
+                      {renderRichText(h, theme, citationStyle)}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+          )}
+          <tbody>
+            {rows.map((row, rIdx) => {
+              const isEven = rIdx % 2 === 0;
+              const rowBg = isStriped
+                ? isEven
+                  ? '#ffffff'
+                  : `${theme.badgeBg}35`
+                : isBooktabs
+                ? 'transparent'
+                : isEven
+                ? '#ffffff'
+                : `${theme.badgeBg}20`;
+
+              return (
+                <tr
+                  key={rIdx}
+                  className="transition-colors hover:bg-neutral-50/50"
+                  style={{
+                    backgroundColor: rowBg,
+                    borderBottom:
+                      rIdx < rows.length - 1
+                        ? `1px solid ${theme.borderColor}40`
+                        : isBooktabs
+                        ? 'none'
+                        : `1.5px solid ${theme.borderColor}90`
+                  }}
+                >
+                  {row.map((cell, cIdx) => {
+                    const align = alignments[cIdx] || 'left';
+                    const isKeyCell = isKeyValueMatrix && cIdx === 0;
+                    return (
+                      <td
+                        key={cIdx}
+                        className={`px-2.5 py-2 ${isMobileFluid ? 'text-[10.5px] sm:text-[11px]' : 'text-[11px]'} leading-relaxed font-serif break-words hyphens-auto [overflow-wrap:anywhere] ${
+                          isKeyCell ? 'font-semibold text-neutral-900' : 'text-neutral-800'
+                        } ${
+                          align === 'center'
+                            ? 'text-center'
+                            : align === 'right'
+                            ? 'text-right'
+                            : 'text-left'
+                        }`}
+                        style={{
+                          width: `${colWidths[cIdx]}%`,
+                          color: isKeyCell ? theme.primaryColor : undefined,
+                          borderRight:
+                            !isBooktabs && cIdx < row.length - 1
+                              ? `1px solid ${theme.borderColor}30`
+                              : 'none'
+                        }}
+                      >
+                        {renderRichText(cell, theme, citationStyle)}
+                      </td>
+                    );
+                  })}
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
+const MatchingQuestionCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, headingFont, citationStyle = 'superscript', isMobileFluid = false }) => {
+  const matchingData = block.matchingData;
+  if (!matchingData) return null;
+
+  const {
+    instruction,
+    leftColumnTitle,
+    rightColumnTitle,
+    leftItems,
+    rightItems,
+    solutions,
+    explanation
+  } = matchingData;
+
+  const [activeLeftId, setActiveLeftId] = React.useState<string | null>(null);
+  const [userMatches, setUserMatches] = React.useState<Record<string, string>>({});
+  const [showSolution, setShowSolution] = React.useState<boolean>(false);
+
+  const handleLeftClick = (id: string) => {
+    if (showSolution) return;
+    setActiveLeftId((prev) => (prev === id ? null : id));
+  };
+
+  const handleRightClick = (rightId: string) => {
+    if (showSolution) return;
+    if (activeLeftId) {
+      setUserMatches((prev) => ({
+        ...prev,
+        [activeLeftId]: rightId
+      }));
+      setActiveLeftId(null);
+    }
+  };
+
+  const handleReset = () => {
+    setUserMatches({});
+    setShowSolution(false);
+    setActiveLeftId(null);
+  };
+
+  const correctLookup = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const sol of solutions) {
+      map[sol.leftId] = sol.rightId;
+    }
+    return map;
+  }, [solutions]);
+
+  return (
+    <div
+      className={`my-4 ${isMobileFluid ? 'p-3.5 sm:p-4' : 'p-4'} rounded-sm border shadow-xs text-xs [break-inside:avoid] transition-all`}
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: `${theme.borderColor}b0`
+      }}
+    >
+      {/* Header bar */}
+      <div
+        className="flex items-center justify-between pb-2 mb-2.5 border-b"
+        style={{ borderColor: `${theme.borderColor}60` }}
+      >
+        <div className="flex items-center gap-2">
+          <span
+            className="px-2 py-0.5 rounded text-[10.5px] font-mono font-bold uppercase tracking-wider"
+            style={{
+              backgroundColor: theme.badgeBg,
+              color: theme.primaryColor
+            }}
+          >
+            {block.questionNumber || 'MATCHING'}
+          </span>
+          <span
+            className="text-[10px] uppercase tracking-wider font-bold font-sans"
+            style={{ color: theme.secondaryColor }}
+          >
+            Relational Association
+          </span>
+        </div>
+
+        <div className="flex items-center gap-1.5 print:hidden">
+          {Object.keys(userMatches).length > 0 && (
+            <button
+              type="button"
+              onClick={handleReset}
+              className="text-[10px] font-sans font-medium px-2 py-0.5 rounded border border-neutral-300 bg-white hover:bg-neutral-100 transition-colors cursor-pointer text-neutral-600 flex items-center gap-1"
+              title="Reset match connections"
+            >
+              <RotateCcw className="w-2.5 h-2.5" /> Reset
+            </button>
+          )}
+          {solutions.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setShowSolution(!showSolution)}
+              className="text-[10px] font-sans font-medium px-2 py-0.5 rounded transition-colors cursor-pointer border"
+              style={{
+                backgroundColor: showSolution ? theme.primaryColor : '#ffffff',
+                color: showSolution ? '#ffffff' : theme.primaryColor,
+                borderColor: `${theme.primaryColor}80`
+              }}
+            >
+              {showSolution ? 'Hide Solutions' : 'Reveal Solutions'}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Instruction */}
+      {instruction && (
+        <div
+          className={`font-medium ${isMobileFluid ? 'text-[12px] sm:text-[12.5px]' : 'text-[12.5px]'} leading-relaxed text-neutral-900 mb-3 font-serif`}
+          style={{ fontFamily: headingFont }}
+        >
+          {renderRichText(instruction, theme, citationStyle)}
+        </div>
+      )}
+
+      {/* Two Column Matching Layout */}
+      <div className={`grid ${isMobileFluid ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-2'} gap-3 mb-3`}>
+        {/* Left Column (Items / Premises) */}
+        <div className="space-y-2">
+          <div
+            className="text-[10.5px] font-bold uppercase tracking-wider pb-1 border-b text-neutral-600 font-sans"
+            style={{ borderColor: `${theme.borderColor}60` }}
+          >
+            {leftColumnTitle || 'Column A'}
+          </div>
+          <div className="space-y-1.5">
+            {leftItems.map((item) => {
+              const matchedRightId = userMatches[item.id];
+              const isSelected = activeLeftId === item.id;
+              const expectedRightId = correctLookup[item.id];
+              const isCorrect = showSolution && matchedRightId && matchedRightId === expectedRightId;
+              const isIncorrect = showSolution && matchedRightId && matchedRightId !== expectedRightId;
+
+              let cardBg = '#ffffff';
+              let cardBorder = `${theme.borderColor}70`;
+              let badgeBg = `${theme.borderColor}50`;
+              let badgeColor = theme.primaryColor;
+
+              if (isCorrect) {
+                cardBg = '#ecfdf5';
+                cardBorder = '#10b981';
+              } else if (isIncorrect) {
+                cardBg = '#fff1f2';
+                cardBorder = '#f43f5e';
+              } else if (isSelected) {
+                cardBg = `${theme.badgeBg}`;
+                cardBorder = theme.primaryColor;
+                badgeBg = theme.primaryColor;
+                badgeColor = '#ffffff';
+              } else if (matchedRightId) {
+                cardBg = '#f8fafc';
+                cardBorder = `${theme.primaryColor}80`;
+              }
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => handleLeftClick(item.id)}
+                  className={`flex items-start justify-between gap-2 p-2 rounded-sm border cursor-pointer select-none transition-all ${
+                    isSelected ? 'ring-2 ring-offset-1' : 'hover:border-neutral-400'
+                  }`}
+                  style={{
+                    backgroundColor: cardBg,
+                    borderColor: cardBorder
+                  }}
+                >
+                  <div className="flex items-start gap-2 flex-1">
+                    <span
+                      className="w-5 h-5 rounded-full flex items-center justify-center font-mono font-bold text-[10.5px] shrink-0 mt-0.5"
+                      style={{
+                        backgroundColor: badgeBg,
+                        color: badgeColor
+                      }}
+                    >
+                      {item.id}
+                    </span>
+                    <span className={`${isMobileFluid ? 'text-[11.5px] sm:text-[12px]' : 'text-[12px]'} leading-snug font-serif text-neutral-800 pt-0.5`}>
+                      {renderRichText(item.text, theme, citationStyle)}
+                    </span>
+                  </div>
+
+                  {matchedRightId && (
+                    <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                      <span>➔</span>
+                      <span>{matchedRightId}</span>
+                      {showSolution && (
+                        isCorrect ? (
+                          <Check className="w-3 h-3 text-emerald-600 ml-0.5" />
+                        ) : (
+                          <X className="w-3 h-3 text-rose-600 ml-0.5" />
+                        )
+                      )}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Right Column (Definitions / Responses) */}
+        <div className="space-y-2">
+          <div
+            className="text-[10.5px] font-bold uppercase tracking-wider pb-1 border-b text-neutral-600 font-sans"
+            style={{ borderColor: `${theme.borderColor}60` }}
+          >
+            {rightColumnTitle || 'Column B'}
+          </div>
+          <div className="space-y-1.5">
+            {rightItems.map((item) => {
+              const linkedLeftIds = Object.entries(userMatches)
+                .filter(([_, rId]) => rId === item.id)
+                .map(([lId]) => lId);
+
+              const isTargetActive = Boolean(activeLeftId);
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => handleRightClick(item.id)}
+                  className={`flex items-start justify-between gap-2 p-2 rounded-sm border cursor-pointer select-none transition-all ${
+                    isTargetActive
+                      ? 'hover:bg-amber-50 hover:border-amber-400'
+                      : 'hover:border-neutral-400'
+                  }`}
+                  style={{
+                    backgroundColor: linkedLeftIds.length > 0 ? '#f8fafc' : '#ffffff',
+                    borderColor:
+                      linkedLeftIds.length > 0
+                        ? `${theme.primaryColor}80`
+                        : `${theme.borderColor}70`
+                  }}
+                >
+                  <div className="flex items-start gap-2 flex-1">
+                    <span
+                      className="w-5 h-5 rounded-full flex items-center justify-center font-mono font-bold text-[10.5px] shrink-0 mt-0.5"
+                      style={{
+                        backgroundColor: `${theme.borderColor}50`,
+                        color: theme.primaryColor
+                      }}
+                    >
+                      {item.id}
+                    </span>
+                    <span className={`${isMobileFluid ? 'text-[11.5px] sm:text-[12px]' : 'text-[12px]'} leading-snug font-serif text-neutral-800 pt-0.5`}>
+                      {renderRichText(item.text, theme, citationStyle)}
+                    </span>
+                  </div>
+
+                  {linkedLeftIds.length > 0 && (
+                    <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
+                      <span>from</span>
+                      <span>{linkedLeftIds.join(', ')}</span>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </div>
+
+      {/* Solution Key Grid & Explanations */}
+      {(showSolution || Object.keys(userMatches).length === leftItems.length) && (
+        <div
+          className="mt-3 p-2.5 rounded border text-[11px] leading-relaxed bg-white/80"
+          style={{ borderColor: `${theme.borderColor}80` }}
+        >
+          <div className="font-sans font-bold text-[10px] uppercase tracking-wider text-neutral-700 mb-1 flex items-center gap-1">
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
+            <span>Master Association Key</span>
+          </div>
+
+          <div className="flex flex-wrap gap-2 my-1.5 font-mono text-[11px]">
+            {solutions.map((sol, sIdx) => {
+              return (
+                <div
+                  key={sIdx}
+                  className="px-2 py-0.5 rounded bg-neutral-100 border border-neutral-300 text-neutral-800 font-bold flex items-center gap-1"
+                >
+                  <span className="text-neutral-900">{sol.leftId}</span>
+                  <ArrowRight className="w-2.5 h-2.5 text-neutral-500" />
+                  <span style={{ color: theme.primaryColor }}>{sol.rightId}</span>
+                </div>
+              );
+            })}
+          </div>
+
+          {explanation && (
+            <div className="mt-2 text-[11px] text-neutral-600 font-serif italic border-t pt-1.5 border-neutral-200">
+              <span className="font-sans font-bold text-[9.5px] uppercase tracking-wider not-italic block mb-0.5 text-neutral-500">
+                Pedagogical Analysis
+              </span>
+              {renderRichText(explanation, theme, citationStyle)}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
+const HierarchyTreeCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  fontSizeClass: string;
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, headingFont, fontSizeClass, citationStyle, isMobileFluid = false }) => {
+  const treeData = block.treeData;
+  const rootLabel = treeData?.rootLabel || block.title || 'Conceptual Hierarchy';
+  const branches = treeData?.branches || [];
+
+  const renderTreeNode = (node: HierarchyTreeNode, isLast: boolean, level: number): React.ReactNode => {
+    const hasChildren = Boolean(node.children && node.children.length > 0);
+    const allPureLeaves =
+      hasChildren && node.children.every((c) => !c.children || c.children.length === 0);
+    const avgLeafLen = hasChildren
+      ? node.children.reduce((sum, c) => sum + (c.label || '').length, 0) / node.children.length
+      : 0;
+    const useCompactGrid = allPureLeaves && node.children.length >= 4 && avgLeafLen <= 28;
+
+    return (
+      <div key={node.id} className="relative pl-5 py-1">
+        {/* Continuous vertical spine line */}
+        <div
+          className="absolute left-0 top-0 w-[2px]"
+          style={{
+            height: isLast ? '15px' : '100%',
+            backgroundColor: level === 1 ? `${theme.primaryColor}55` : `${theme.secondaryColor}45`
+          }}
+        />
+        {/* Horizontal elbow connector */}
+        <div
+          className="absolute left-0 top-0 w-4 h-[15px] rounded-bl-[4px]"
+          style={{
+            borderLeft: `2px solid ${level === 1 ? `${theme.primaryColor}55` : `${theme.secondaryColor}45`}`,
+            borderBottom: `2px solid ${level === 1 ? `${theme.primaryColor}55` : `${theme.secondaryColor}45`}`
+          }}
+        />
+
+        {/* Node Header / Label */}
+        <div className="flex items-start gap-2">
+          {level === 1 ? (
+            <span
+              className="w-2 h-2 rounded-full shrink-0 mt-[6px]"
+              style={{ backgroundColor: theme.primaryColor }}
+            />
+          ) : hasChildren ? (
+            <span
+              className="w-1.5 h-1.5 rotate-45 shrink-0 mt-[7px]"
+              style={{ backgroundColor: theme.secondaryColor }}
+            />
+          ) : (
+            <span
+              className="w-1.5 h-1.5 rounded-full shrink-0 mt-[7px] opacity-70"
+              style={{ backgroundColor: theme.secondaryColor }}
+            />
+          )}
+
+          <div className="flex-1 min-w-0">
+            <div
+              className={`leading-snug ${
+                level === 1
+                  ? 'font-bold text-neutral-900'
+                  : hasChildren
+                  ? 'font-semibold text-neutral-850'
+                  : 'text-neutral-800'
+              }`}
+              style={{
+                fontFamily: level === 1 || hasChildren ? headingFont : undefined,
+                color: level === 1 ? theme.primaryColor : undefined
+              }}
+            >
+              {renderRichText(node.label, theme, citationStyle)}
+            </div>
+
+            {/* Render Children */}
+            {hasChildren && (
+              <div className="mt-1 ml-1">
+                {useCompactGrid ? (
+                  <div
+                    className={`relative pl-4 pt-1 pb-0.5 grid ${isMobileFluid ? 'grid-cols-1 sm:grid-cols-2' : 'grid-cols-2'} gap-x-3 gap-y-1 border-l-2`}
+                    style={{ borderColor: `${theme.secondaryColor}40` }}
+                  >
+                    {node.children.map((leaf) => (
+                      <div
+                        key={leaf.id}
+                        className="flex items-center gap-1.5 py-0.5 px-2 rounded-xs border text-[0.92em]"
+                        style={{
+                          backgroundColor: `${theme.bgColor}`,
+                          borderColor: `${theme.borderColor}70`
+                        }}
+                      >
+                        <span
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: theme.primaryColor }}
+                        />
+                        <span className="text-neutral-800 leading-tight">
+                          {renderRichText(leaf.label, theme, citationStyle)}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div>
+                    {node.children.map((child, idx) =>
+                      renderTreeNode(child, idx === node.children.length - 1, level + 1)
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div
+      className={`my-3.5 rounded-md border shadow-2xs overflow-hidden [break-inside:avoid] ${fontSizeClass}`}
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: theme.borderColor
+      }}
+    >
+      {/* Root Node Header Banner */}
+      <div
+        className="px-3.5 py-2 border-b flex items-center justify-between gap-2"
+        style={{
+          backgroundColor: theme.badgeBg,
+          borderColor: `${theme.borderColor}90`
+        }}
+      >
+        <div className="flex items-center gap-2">
+          <div
+            className="w-5 h-5 rounded-xs flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: theme.primaryColor,
+              color: '#ffffff'
+            }}
+          >
+            <GitBranch className="w-3 h-3" />
+          </div>
+          <span
+            className="font-bold tracking-wide uppercase text-[1.02em]"
+            style={{
+              fontFamily: headingFont,
+              color: theme.primaryColor
+            }}
+          >
+            {renderRichText(rootLabel, theme, citationStyle)}
+          </span>
+        </div>
+        <span className="text-[9.5px] font-sans font-bold uppercase tracking-widest text-neutral-500 shrink-0">
+          Concept Hierarchy
+        </span>
+      </div>
+
+      {/* Tree Spine Body */}
+      <div className={isMobileFluid ? 'p-3 sm:px-4 sm:py-3' : 'px-4 py-3'}>
+        <div className="ml-1.5">
+          {branches.map((branch, idx) =>
+            renderTreeNode(branch, idx === branches.length - 1, 1)
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+const FlowChartCard: React.FC<{
+  block: ParsedBlock;
+  theme: typeof THEMES['oxford-classic'];
+  headingFont: string;
+  fontSizeClass: string;
+  citationStyle?: CitationStyle;
+  isMobileFluid?: boolean;
+}> = ({ block, theme, headingFont, fontSizeClass, citationStyle, isMobileFluid = false }) => {
+  const rootLabel = block.flowChartData?.rootLabel || block.title || 'Decision Flowchart';
+  const columns = block.flowChartData?.branches || [];
+  const colCount = Math.max(1, columns.length);
+
+  const hasNestedColumnFork = (node: FlowChartNode): boolean => {
+    if (!node.children || node.children.length === 0) return false;
+    return node.children.some(
+      (child) =>
+        (child.type === 'decision' &&
+          child.arrow !== '↓' &&
+          child.arrow !== '↑' &&
+          Boolean(child.children?.some((grand) => grand.type === 'column'))) ||
+        hasNestedColumnFork(child)
+    );
+  };
+
+  const isRecursiveAlgorithm = columns.some((c) => hasNestedColumnFork(c));
+
+  const getColumnFlexWeight = (col: FlowChartNode): number => {
+    if (!col.children || col.children.length === 0) return 1;
+    const forkChild = col.children.find(
+      (c) =>
+        c.type === 'decision' &&
+        c.arrow !== '↓' &&
+        c.arrow !== '↑' &&
+        Boolean(c.children?.some((g) => g.type === 'column'))
+    );
+    if (!forkChild || !forkChild.children || forkChild.children.length === 0) {
+      return 1;
+    }
+    const subWeightSum = forkChild.children.reduce((sum, subCol) => sum + getColumnFlexWeight(subCol), 0);
+    return Math.max(1.55, subWeightSum * 0.86);
+  };
+
+  const renderStepLabelLines = (label: string, compact = false) => {
+    const lines = (label || '').split('\n').map((l) => l.trim()).filter(Boolean);
+    return lines.map((line, lIdx) => {
+      const isParenNote = line.startsWith('(');
+      const isConditionLead = !isParenNote && line.endsWith(':') && line.length <= 68 && lines.length > 1;
+      if (isConditionLead) {
+        return (
+          <div
+            key={lIdx}
+            className="text-[10px] font-sans font-bold uppercase tracking-wider mb-0.5"
+            style={{ color: theme.primaryColor }}
+          >
+            {renderRichText(line, theme, citationStyle)}
+          </div>
+        );
+      }
+      if (isParenNote) {
+        return (
+          <div
+            key={lIdx}
+            className={`${compact ? 'text-[10.5px]' : 'text-[11px]'} leading-snug text-neutral-600 font-serif mt-0.5`}
+          >
+            {renderRichText(line, theme, citationStyle)}
+          </div>
+        );
+      }
+      return (
+        <div
+          key={lIdx}
+          className={`${compact ? 'text-[11px]' : 'text-[12px]'} font-semibold leading-snug text-neutral-900 font-serif`}
+        >
+          {renderRichText(line, theme, citationStyle)}
+        </div>
+      );
+    });
+  };
+
+  const renderDownConnector = (heightClass = 'h-3') => (
+    <div className="flex flex-col items-center shrink-0">
+      <div className={`w-[2px] ${heightClass}`} style={{ backgroundColor: `${theme.primaryColor}55` }} />
+      <div
+        className="w-0 h-0 border-l-[4px] border-l-transparent border-r-[4px] border-r-transparent border-t-[5px]"
+        style={{ borderTopColor: `${theme.primaryColor}88` }}
+      />
+    </div>
+  );
+
+  const renderBranchHeaderBadge = (
+    col: FlowChartNode,
+    siblingCount: number,
+    isLeafColumnCard: boolean,
+    depth: number
+  ) => {
+    const rawHeader = (col.label || '').trim();
+    const lowerHeader = rawHeader.toLowerCase();
+    const colHeaderLines = rawHeader.split('\n').map((l) => l.trim()).filter(Boolean);
+
+    const isNegativePill = /^(?:no|false|absent|abnormal|negative)$/i.test(lowerHeader);
+    const isPositivePill = /^(?:yes|true|present|normal|positive)$/i.test(lowerHeader);
+    const isQuestionHeader = rawHeader.endsWith('?') && colHeaderLines.length === 1;
+
+    if (isNegativePill || isPositivePill) {
+      return (
+        <div
+          className={`inline-flex items-center justify-center px-3 py-0.5 rounded-full border text-[10.5px] font-sans font-bold uppercase tracking-wider shadow-4xs ${
+            isNegativePill
+              ? 'bg-rose-50 text-rose-700 border-rose-300'
+              : 'bg-emerald-50 text-emerald-700 border-emerald-300'
+          }`}
+        >
+          {renderRichText(rawHeader, theme, citationStyle)}
+        </div>
+      );
+    }
+
+    if (isQuestionHeader) {
+      return (
+        <div
+          className="w-full py-1.5 px-2.5 rounded-full border text-center leading-snug shadow-4xs break-words"
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: `${theme.secondaryColor}85`,
+            color: theme.primaryColor,
+            fontFamily: headingFont
+          }}
+        >
+          <span className={`${depth >= 1 ? 'text-[11px]' : 'text-[11.5px]'} font-semibold italic`}>
+            {renderRichText(rawHeader, theme, citationStyle)}
+          </span>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        className={`w-full ${depth >= 1 ? 'py-1.5 px-2' : 'py-2 px-2.5'} rounded border text-center leading-snug shadow-3xs break-words ${
+          isLeafColumnCard ? 'flex-1 flex flex-col justify-center' : ''
+        }`}
+        style={{
+          backgroundColor: isLeafColumnCard ? theme.bgColor : `${theme.primaryColor}10`,
+          borderColor: `${theme.primaryColor}45`,
+          borderTop: isLeafColumnCard ? `3px solid ${theme.primaryColor}` : undefined,
+          color: theme.primaryColor,
+          fontFamily: headingFont
+        }}
+      >
+        {colHeaderLines.map((line, lIdx) => {
+          const isSubNote = line.startsWith('(') || (lIdx > 0 && isLeafColumnCard);
+          return (
+            <div
+              key={lIdx}
+              className={
+                isSubNote
+                  ? 'text-[10.5px] font-serif font-medium text-neutral-600 mt-1'
+                  : `${siblingCount >= 4 || depth >= 1 ? 'text-[11px]' : 'text-[12px]'} font-bold`
+              }
+              style={isSubNote ? undefined : { color: theme.primaryColor }}
+            >
+              {renderRichText(line, theme, citationStyle)}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderColumnChildren = (col: FlowChartNode, isSingleRootMirror: boolean, depth: number) => {
+    const children = col.children || [];
+    if (children.length === 0) return null;
+
+    const questionNode = children.find(
+      (c) => c.type === 'decision' && c.children?.some((g) => g.arrow === '↓' || g.arrow === '↑')
+    );
+    const legacyArrowNodes = questionNode
+      ? questionNode.children || []
+      : children.filter((b) => b.type === 'decision' && (b.arrow === '↓' || b.arrow === '↑'));
+
+    const isLegacyDualFork =
+      Boolean(questionNode) ||
+      legacyArrowNodes.some((b) => b.type === 'decision' && (b.arrow === '↓' || b.arrow === '↑'));
+
+    if (isLegacyDualFork) {
+      return (
+        <>
+          {questionNode && (
+            <>
+              {renderDownConnector('h-3')}
+              <div
+                className="py-1 px-3.5 rounded-full border text-xs font-semibold italic text-neutral-800 shadow-4xs"
+                style={{
+                  backgroundColor: theme.cardBgColor,
+                  borderColor: theme.secondaryColor
+                }}
+              >
+                {renderRichText(questionNode.label, theme, citationStyle)}
+              </div>
+            </>
+          )}
+
+          {legacyArrowNodes.length > 0 && (
+            <div className="w-full mt-2 flex flex-col items-center">
+              <div className="w-[2px] h-2.5" style={{ backgroundColor: `${theme.secondaryColor}45` }} />
+              <div className="w-[82%] flex items-center relative">
+                <div
+                  className="absolute left-[9%] right-[9%] h-[2px] top-0"
+                  style={{ backgroundColor: `${theme.secondaryColor}45` }}
+                />
+                <div className="w-1/2 flex flex-col items-center">
+                  <div className="w-[2px] h-2.5" style={{ backgroundColor: `${theme.secondaryColor}45` }} />
+                </div>
+                <div className="w-1/2 flex flex-col items-center">
+                  <div className="w-[2px] h-2.5" style={{ backgroundColor: `${theme.secondaryColor}45` }} />
+                </div>
+              </div>
+
+              <div className="w-full flex justify-between gap-2.5">
+                {legacyArrowNodes.map((branch) => {
+                  const isLow = branch.arrow === '↓' || branch.label === '↓';
+                  const leafItems = branch.children || [];
+
+                  return (
+                    <div key={branch.id} className="w-[48%] flex flex-col items-center">
+                      <div
+                        className="w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] text-white shadow-3xs"
+                        style={{
+                          backgroundColor: isLow ? '#0284c7' : '#059669'
+                        }}
+                      >
+                        {isLow ? '↓' : '↑'}
+                      </div>
+
+                      <div className="w-full mt-2 flex flex-col items-center">
+                        <div className="w-[2px] h-2" style={{ backgroundColor: `${theme.secondaryColor}35` }} />
+                        <div
+                          className="w-full p-2 rounded-xs border text-left flex flex-col gap-1 shadow-4xs"
+                          style={{
+                            backgroundColor: theme.bgColor,
+                            borderColor: `${theme.borderColor}90`
+                          }}
+                        >
+                          {leafItems.map((leaf) => (
+                            <div key={leaf.id} className="flex items-start gap-1.5 leading-snug">
+                              <span
+                                className="w-1 h-1 rounded-full shrink-0 mt-[6px]"
+                                style={{
+                                  backgroundColor: isLow ? '#0284c7' : '#059669'
+                                }}
+                              />
+                              <span className="text-[11.5px] text-neutral-850 font-serif">
+                                {renderRichText(leaf.label, theme, citationStyle)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </>
+      );
+    }
+
+    // Sequential steps and/or recursive nested decision fork
+    return (
+      <div className="w-full flex flex-col items-center">
+        {children.map((childNode, sIdx) => {
+          const isNestedFork =
+            childNode.type === 'decision' &&
+            Boolean(childNode.children?.some((grand) => grand.type === 'column'));
+
+          if (isNestedFork) {
+            const subCols = childNode.children || [];
+            const hasDecisionQuestion = Boolean(childNode.label && childNode.label !== 'fork');
+
+            return (
+              <React.Fragment key={childNode.id}>
+                {hasDecisionQuestion ? (
+                  <>
+                    {renderDownConnector('h-2.5')}
+                    <div
+                      className="py-1 px-3 rounded-full border text-[11px] font-semibold italic text-neutral-900 shadow-4xs max-w-full text-center"
+                      style={{
+                        backgroundColor: theme.cardBgColor,
+                        borderColor: theme.secondaryColor
+                      }}
+                    >
+                      {renderRichText(childNode.label, theme, citationStyle)}
+                    </div>
+                  </>
+                ) : null}
+
+                {/* Vertical stem leading into nested horizontal T-bar */}
+                <div
+                  className={`w-[2px] ${hasDecisionQuestion ? 'h-2.5' : 'h-3'} ${isMobileFluid ? 'hidden sm:block' : ''}`}
+                  style={{ backgroundColor: `${theme.primaryColor}60` }}
+                />
+
+                {renderForkColumns(subCols, depth + 1)}
+              </React.Fragment>
+            );
+          }
+
+          const isLeafNode = isRecursiveAlgorithm && childNode.type === 'leaf';
+
+          return (
+            <React.Fragment key={childNode.id}>
+              {(!isSingleRootMirror || sIdx > 0) && renderDownConnector(depth >= 1 ? 'h-2.5' : 'h-3')}
+              <div
+                className={`w-full rounded-sm border shadow-3xs ${
+                  isRecursiveAlgorithm ? 'px-2.5 py-2 text-center' : 'px-3 py-2.5 text-left'
+                }`}
+                style={{
+                  backgroundColor: isLeafNode ? `${theme.primaryColor}08` : theme.bgColor,
+                  borderColor: isLeafNode ? `${theme.primaryColor}45` : `${theme.borderColor}b0`,
+                  borderTop: isLeafNode ? `2.5px solid ${theme.primaryColor}` : undefined,
+                  borderLeft: !isLeafNode ? `3px solid ${sIdx > 0 ? theme.secondaryColor : theme.primaryColor}` : undefined
+                }}
+              >
+                {renderStepLabelLines(childNode.label, depth >= 1 || isRecursiveAlgorithm)}
+              </div>
+            </React.Fragment>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const renderForkColumns = (cols: FlowChartNode[], depth: number): React.ReactNode => {
+    const count = cols.length;
+    const allPureLeafCards = depth === 0 && count >= 2 && cols.every((c) => (c.children?.length || 0) === 0);
+
+    // Pure equal-height leaf box grid (e.g. CGA 4 domains)
+    if (allPureLeafCards) {
+      const gridColsClass = isMobileFluid
+        ? count === 2
+          ? 'grid-cols-1 sm:grid-cols-2'
+          : count === 3
+          ? 'grid-cols-1 md:grid-cols-3'
+          : 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-4'
+        : count === 2
+        ? 'grid-cols-2'
+        : count === 3
+        ? 'grid-cols-3'
+        : 'grid-cols-4';
+
+      return (
+        <div className={`w-full grid ${gridColsClass} ${isMobileFluid ? 'gap-3 sm:gap-4 mt-3 sm:mt-0' : 'gap-4 mt-0'}`}>
+          {cols.map((col) => (
+            <div key={col.id} className="flex flex-col items-center text-center min-w-0 h-full">
+              <div className={isMobileFluid ? 'hidden sm:block' : ''}>{renderDownConnector('h-3')}</div>
+              {renderBranchHeaderBadge(col, count, true, depth)}
+            </div>
+          ))}
+        </div>
+      );
+    }
+
+    // Single column linear flowchart
+    if (count === 1) {
+      const col = cols[0];
+      const isSingleRootMirror = depth === 0 && col.label === rootLabel;
+      return (
+        <div className="w-full max-w-md mx-auto flex flex-col items-center text-center min-w-0">
+          {!isSingleRootMirror && renderBranchHeaderBadge(col, 1, (col.children?.length || 0) === 0, depth)}
+          {renderColumnChildren(col, isSingleRootMirror, depth)}
+        </div>
+      );
+    }
+
+    // Multi-branch flex layout with exact per-column centered T-bar half-connectors
+    return (
+      <div
+        className={`w-full ${
+          isMobileFluid
+            ? 'flex flex-col gap-3 sm:gap-0 sm:flex-row sm:items-start sm:-mx-1.5 sm:w-[calc(100%+0.75rem)]'
+            : 'flex flex-row items-start -mx-1.5 w-[calc(100%+0.75rem)]'
+        }`}
+      >
+        {cols.map((col, cIdx) => {
+          const weight = isRecursiveAlgorithm ? getColumnFlexWeight(col) : 1;
+          const isLeafColumnCard = (col.children?.length || 0) === 0;
+
+          return (
+            <div
+              key={col.id}
+              className="flex flex-col items-center text-center min-w-0"
+              style={isMobileFluid ? { flex: `${weight} 1 0%` } : { flex: `${weight} 1 0%` }}
+            >
+              {/* Pixel-exact T-bar segment matching this flex column's exact center */}
+              <div className={`w-full relative flex flex-col items-center ${isMobileFluid ? 'hidden sm:flex' : 'flex'}`}>
+                {cIdx > 0 && (
+                  <div
+                    className="absolute top-0 left-0 w-1/2 h-[2px]"
+                    style={{ backgroundColor: `${theme.primaryColor}60` }}
+                  />
+                )}
+                {cIdx < count - 1 && (
+                  <div
+                    className="absolute top-0 right-0 w-1/2 h-[2px]"
+                    style={{ backgroundColor: `${theme.primaryColor}60` }}
+                  />
+                )}
+                {renderDownConnector(depth >= 1 ? 'h-2.5' : 'h-3')}
+              </div>
+
+              {/* Column Body (padded equally on both sides so inner 50% aligns with outer T-bar 50%) */}
+              <div
+                className={`w-full ${
+                  isMobileFluid ? 'px-0 sm:px-1.5 pl-2.5 sm:pl-1.5 border-l-2 sm:border-l-0' : 'px-1.5'
+                } flex flex-col items-center`}
+                style={isMobileFluid ? { borderColor: `${theme.primaryColor}35` } : undefined}
+              >
+                {renderBranchHeaderBadge(col, count, isLeafColumnCard, depth)}
+                {renderColumnChildren(col, false, depth)}
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
+  const isPureLeafGrid = colCount >= 2 && columns.every((c) => (c.children?.length || 0) === 0);
+  const forkInsetPct = colCount >= 2 ? 100 / (2 * colCount) : 0;
+
+  return (
+    <div
+      className={`my-3.5 rounded-md border shadow-2xs overflow-hidden [break-inside:avoid] ${fontSizeClass}`}
+      style={{
+        backgroundColor: theme.cardBgColor,
+        borderColor: theme.borderColor,
+        columnSpan: colCount >= 2 ? 'all' : undefined,
+        WebkitColumnSpan: colCount >= 2 ? 'all' : undefined
+      }}
+    >
+      {/* Flowchart Root Header Banner */}
+      <div
+        className="px-3.5 py-2 border-b flex items-center justify-between gap-2"
+        style={{
+          backgroundColor: theme.badgeBg,
+          borderColor: `${theme.borderColor}90`
+        }}
+      >
+        <div className="flex items-center gap-2 min-w-0">
+          <div
+            className="w-5 h-5 rounded-xs flex items-center justify-center shrink-0"
+            style={{
+              backgroundColor: theme.primaryColor,
+              color: '#ffffff'
+            }}
+          >
+            <GitBranch className="w-3 h-3 rotate-90" />
+          </div>
+          <span
+            className="font-bold tracking-wide uppercase text-[1.02em] truncate"
+            style={{
+              fontFamily: headingFont,
+              color: theme.primaryColor
+            }}
+          >
+            {renderRichText(rootLabel, theme, citationStyle)}
+          </span>
+        </div>
+        <span className="text-[9.5px] font-sans font-bold uppercase tracking-widest text-neutral-500 shrink-0">
+          Clinical Algorithm
+        </span>
+      </div>
+
+      {/* Diagram Body */}
+      <div className={isRecursiveAlgorithm ? 'p-3.5' : 'p-4'}>
+        {/* Root Node & Vertical Drop Stem */}
+        {colCount >= 2 && (
+          <div className="flex flex-col items-center">
+            <div
+              className="px-4 py-1.5 rounded-md border text-center font-bold text-[12.5px] shadow-3xs"
+              style={{
+                backgroundColor: theme.primaryColor,
+                borderColor: theme.primaryColor,
+                color: '#ffffff',
+                fontFamily: headingFont
+              }}
+            >
+              {renderRichText(rootLabel, theme, citationStyle)}
+            </div>
+            <div
+              className={`w-[2px] h-3 ${isMobileFluid ? 'hidden sm:block' : ''}`}
+              style={{ backgroundColor: `${theme.primaryColor}60` }}
+            />
+            {isPureLeafGrid && (
+              <div className={`w-full relative ${isMobileFluid ? 'hidden sm:block' : ''}`}>
+                <div
+                  className="absolute top-0 h-[2px]"
+                  style={{
+                    left: `${forkInsetPct}%`,
+                    right: `${forkInsetPct}%`,
+                    backgroundColor: `${theme.primaryColor}60`
+                  }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Recursive Branch Tree */}
+        {renderForkColumns(columns, 0)}
+      </div>
+    </div>
+  );
+};
+
+function renderBlock(
+  block: ParsedBlock,
+  config: TextbookConfig,
+  theme: typeof THEMES['oxford-classic'],
+  headingFont: string,
+  index: number,
+  isMobileFluid = false
+) {
+  const fontSizeClass =
+    config.fontSize === 'sm'
+      ? 'text-[12px] leading-[1.55]'
+      : config.fontSize === 'lg'
+      ? 'text-[16px] leading-[1.75]'
+      : 'text-[14px] leading-[1.65]';
+
+  switch (block.type) {
+    case 'hierarchy-tree': {
+      return (
+        <HierarchyTreeCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          fontSizeClass={fontSizeClass}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'flow-chart': {
+      return (
+        <FlowChartCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          fontSizeClass={fontSizeClass}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'table': {
+      return (
+        <TextbookTableCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          tableStyle={config.tableStyle || 'booktabs'}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'question-matching': {
+      return (
+        <MatchingQuestionCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'heading-1':
+    case 'heading-2': {
+      const h2Size =
+        config.fontSize === 'lg'
+          ? isMobileFluid ? 'text-lg sm:text-[18px]' : 'text-[18px]'
+          : config.fontSize === 'sm'
+          ? isMobileFluid ? 'text-sm sm:text-[14px]' : 'text-[14px]'
+          : isMobileFluid ? 'text-base sm:text-[16px]' : 'text-[16px]';
+      return (
+        <div className="my-4 avoid-break-after avoid-break-inside [break-inside:avoid]">
+          <div
+            className="flex items-center gap-2 mb-1 pl-2.5 border-l-4"
+            style={{ borderColor: theme.primaryColor }}
+          >
+            <h2
+              className={`${h2Size} font-bold tracking-tight`}
+              style={{ fontFamily: headingFont, color: theme.primaryColor }}
+            >
+              {renderRichText(block.rawText, theme, config.citationStyle)}
+            </h2>
+          </div>
+        </div>
+      );
+    }
+
+    case 'heading-3': {
+      const h3Size =
+        config.fontSize === 'lg'
+          ? isMobileFluid ? 'text-sm sm:text-[15px]' : 'text-[15px]'
+          : config.fontSize === 'sm'
+          ? 'text-[11px]'
+          : isMobileFluid ? 'text-xs sm:text-[13px]' : 'text-[13px]';
+      return (
+        <h3
+          className={`${h3Size} font-bold uppercase tracking-wider mt-3 mb-1 avoid-break-after [break-inside:avoid]`}
+          style={{ fontFamily: headingFont, color: theme.secondaryColor }}
+        >
+          {renderRichText(block.rawText, theme, config.citationStyle)}
+        </h3>
+      );
+    }
+
+    case 'lead-paragraph': {
+      const applyDropCap = config.enableDropCap;
+      return (
+        <div
+          className={`my-3.5 p-3.5 rounded-sm border-l-4 shadow-xs ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: `${theme.cardBgColor}80`,
+            borderLeftColor: theme.primaryColor,
+            borderTop: `1px solid ${theme.borderColor}40`,
+            borderRight: `1px solid ${theme.borderColor}40`,
+            borderBottom: `1px solid ${theme.borderColor}40`
+          }}
+        >
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <Sparkles className="w-3.5 h-3.5 shrink-0" style={{ color: theme.primaryColor }} />
+            <span
+              className="text-[10px] font-bold uppercase tracking-[0.2em] font-sans"
+              style={{ color: theme.primaryColor }}
+            >
+              Chapter Overview & Core Thesis
+            </span>
+          </div>
+          <p className="text-neutral-900 font-medium italic flow-root">
+            {applyDropCap
+              ? renderDropCapRichText(block.rawText, theme, headingFont, config.citationStyle)
+              : renderRichText(block.rawText, theme, config.citationStyle)}
+          </p>
+        </div>
+      );
+    }
+
+    case 'stat-callout': {
+      return (
+        <div
+          className={`my-3.5 p-3.5 rounded-sm border flex items-center gap-3.5 shadow-xs ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: theme.borderColor
+          }}
+        >
+          <div
+            className={`${isMobileFluid ? 'text-2xl sm:text-3xl' : 'text-3xl'} font-extrabold tracking-tight shrink-0 px-3 py-1.5 rounded`}
+            style={{
+              color: theme.primaryColor,
+              backgroundColor: theme.badgeBg,
+              fontFamily: headingFont
+            }}
+          >
+            {block.statValue || 'STAT'}
+          </div>
+          <div
+            className="flex-1 border-l pl-3 leading-relaxed text-neutral-800"
+            style={{ borderColor: `${theme.borderColor}80` }}
+          >
+            <div className="flex items-center gap-1 text-[9.5px] uppercase tracking-wider font-bold mb-0.5 text-neutral-500 font-sans">
+              <TrendingUp className="w-3 h-3 text-neutral-400" />
+              <span>Key Metric & Data Finding</span>
+            </div>
+            <div>{renderRichText(block.statLabel || block.rawText, theme, config.citationStyle)}</div>
+          </div>
+        </div>
+      );
+    }
+
+    case 'pullquote': {
+      const quoteSize =
+        config.fontSize === 'lg'
+          ? isMobileFluid ? 'text-lg sm:text-xl' : 'text-xl'
+          : config.fontSize === 'sm'
+          ? isMobileFluid ? 'text-xs sm:text-sm' : 'text-sm'
+          : isMobileFluid ? 'text-sm sm:text-[15px]' : 'text-[15px]';
+      return (
+        <div
+          className="my-4 py-3 px-4 rounded-sm border-y text-center [break-inside:avoid] relative"
+          style={{
+            backgroundColor: `${theme.cardBgColor}60`,
+            borderColor: theme.secondaryColor
+          }}
+        >
+          <div className="text-2xl leading-none text-neutral-300 font-serif select-none mb-1">“</div>
+          <p
+            className={`${quoteSize} italic font-serif leading-relaxed text-neutral-900 max-w-lg mx-auto`}
+            style={{ color: theme.primaryColor, fontFamily: headingFont }}
+          >
+            {block.rawText}
+          </p>
+          {block.author && (
+            <p
+              className="text-[10px] font-sans font-bold uppercase tracking-widest mt-2"
+              style={{ color: theme.secondaryColor }}
+            >
+              — {block.author}
+            </p>
+          )}
+        </div>
+      );
+    }
+
+    case 'step-milestone': {
+      return (
+        <div
+          className={`my-3 p-3 rounded-sm border flex items-start gap-3 shadow-xs ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: `${theme.borderColor}80`
+          }}
+        >
+          <div
+            className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs font-mono shrink-0 mt-0.5 shadow-xs"
+            style={{
+              backgroundColor: theme.primaryColor,
+              color: '#ffffff'
+            }}
+          >
+            {block.stepNumber || '•'}
+          </div>
+          <div className="flex-1">
+            <h4
+              className="text-xs font-bold uppercase tracking-wider mb-1 font-sans"
+              style={{ color: theme.primaryColor }}
+            >
+              {block.title || `Phase ${block.stepNumber || ''}`}
+            </h4>
+            <div className="leading-relaxed text-neutral-800">
+              {renderRichText(block.rawText, theme, config.citationStyle)}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    case 'formula-card': {
+      if (block.subtitle === 'compact') {
+        return (
+          <div
+            className={`my-2.5 py-2 px-3.5 rounded-sm border text-center ${
+              isMobileFluid ? 'text-sm sm:text-[15px]' : 'text-[15px]'
+            } font-mono font-semibold tracking-wide overflow-x-auto print:overflow-visible break-words [break-inside:avoid]`}
+            style={{
+              backgroundColor: `${theme.cardBgColor}90`,
+              borderColor: `${theme.borderColor}80`,
+              color: theme.primaryColor
+            }}
+          >
+            {block.formulaNotation || block.rawText}
+          </div>
+        );
+      }
+
+      return (
+        <div
+          className={`my-3.5 p-3 rounded-sm border ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: theme.borderColor
+          }}
+        >
+          <div
+            className="flex items-center justify-between pb-1.5 mb-2 border-b"
+            style={{ borderColor: `${theme.borderColor}60` }}
+          >
+            <div className="flex items-center gap-1.5">
+              <Calculator className="w-3.5 h-3.5 shrink-0" style={{ color: theme.primaryColor }} />
+              <span
+                className="text-[11px] font-bold uppercase tracking-wider font-sans"
+                style={{ color: theme.primaryColor }}
+              >
+                {block.title || 'Key Formula'}
+              </span>
+            </div>
+            <span className="text-[9px] font-mono text-neutral-400 uppercase tracking-wider">
+              {block.subtitle || 'Formula'}
+            </span>
+          </div>
+          <div
+            className={`py-2 px-3 rounded text-center ${isMobileFluid ? 'text-sm sm:text-base' : 'text-base'} font-mono font-semibold tracking-wide my-1.5 border overflow-x-auto print:overflow-visible break-words`}
+            style={{
+              backgroundColor: `${theme.bgColor}`,
+              borderColor: `${theme.borderColor}90`,
+              color: theme.primaryColor
+            }}
+          >
+            {block.formulaNotation || block.rawText}
+          </div>
+          {block.rawText && block.rawText !== block.formulaNotation && (
+            <div className="mt-2 italic leading-relaxed text-neutral-600">
+              {renderRichText(block.rawText, theme, config.citationStyle)}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    case 'question-mcq': {
+      return (
+        <McqQuestionCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'question-open': {
+      return (
+        <OpenQuestionCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          headingFont={headingFont}
+          citationStyle={config.citationStyle}
+        />
+      );
+    }
+
+    case 'answer-key-entry': {
+      return (
+        <AnswerKeyEntryCard
+          key={block.id}
+          block={block}
+          theme={theme}
+          citationStyle={config.citationStyle}
+          isMobileFluid={isMobileFluid}
+        />
+      );
+    }
+
+    case 'paragraph': {
+      const applyDropCap = config.enableDropCap && block.isFirstParagraph && index === 0;
+      const alignClass = config.textAlignment === 'justify' ? 'text-justify [text-justify:inter-word]' : 'text-left';
+      return (
+        <p className={`mb-3 text-neutral-800 tracking-normal flow-root ${fontSizeClass} ${alignClass}`}>
+          {applyDropCap
+            ? renderDropCapRichText(block.rawText, theme, headingFont, config.citationStyle)
+            : renderRichText(block.rawText, theme, config.citationStyle)}
+        </p>
+      );
+    }
+
+    case 'callout': {
+      const calloutType = block.calloutType || 'note';
+      const style = theme.calloutStyles[calloutType] || theme.calloutStyles['note'];
+      const IconComponent = CALLOUT_ICONS[calloutType] || Info;
+      const isSoWhat = calloutType === 'so-what';
+
+      return (
+        <aside
+          className={`my-3.5 p-3.5 rounded-sm border-l-4 shadow-3xs ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: isSoWhat ? '#fffbe8' : style?.bg || theme.cardBgColor,
+            borderLeftColor: isSoWhat ? '#ea580c' : style?.border || theme.primaryColor,
+            borderTop: `1px solid ${theme.borderColor}30`,
+            borderRight: `1px solid ${theme.borderColor}30`,
+            borderBottom: `1px solid ${theme.borderColor}30`
+          }}
+        >
+          {/* Header with Title & Icon */}
+          <div className="flex items-center gap-1.5 mb-1.5">
+            <IconComponent
+              className="w-3.5 h-3.5 shrink-0"
+              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+            />
+            <span
+              className="text-[11px] font-extrabold uppercase tracking-wider font-sans"
+              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+            >
+              {block.title || (isSoWhat ? 'THE "SO WHAT?" FACTOR' : calloutType.replace('-', ' '))}
+            </span>
+          </div>
+
+          {/* Verbatim Callout Content with rich formatting */}
+          {/(?:^|\n)(?:\\?[-*•◦]\s+|\d+\\?[\.\)]\s+)/.test(block.rawText) ? (
+            <div className={`space-y-1.5 leading-relaxed text-neutral-850 ${isSoWhat ? 'font-serif italic font-medium' : 'font-serif'}`}>
+              {block.rawText.split(/\n{2,}/).map((para, pIdx) => {
+                const lines = para.split('\n').filter((l) => l.trim().length > 0);
+                return (
+                  <div key={pIdx} className="space-y-1">
+                    {lines.map((lineText, lIdx) => {
+                      const trimmedLine = lineText.trim();
+                      if (/^\\?[-*•◦]\s+/.test(trimmedLine)) {
+                        return (
+                          <div key={lIdx} className="flex items-start gap-2 leading-relaxed pl-0.5">
+                            <span
+                              className="shrink-0 mt-0.5 select-none font-sans font-bold text-[0.95em]"
+                              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+                            >
+                              •
+                            </span>
+                            <div className="flex-1">
+                              {renderRichText(trimmedLine.replace(/^\\?[-*•◦]\s+/, ''), theme, config.citationStyle)}
+                            </div>
+                          </div>
+                        );
+                      }
+                      const ordMatch = trimmedLine.match(/^(\d+\\?[\.\)])\s+(.*)$/);
+                      if (ordMatch) {
+                        return (
+                          <div key={lIdx} className="flex items-start gap-2 leading-relaxed pl-0.5">
+                            <span
+                              className="shrink-0 mt-0.5 select-none font-sans font-semibold text-[0.9em]"
+                              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+                            >
+                              {ordMatch[1].replace(/\\/g, '')}
+                            </span>
+                            <div className="flex-1">
+                              {renderRichText(ordMatch[2], theme, config.citationStyle)}
+                            </div>
+                          </div>
+                        );
+                      }
+                      return (
+                        <div key={lIdx}>
+                          {renderRichText(trimmedLine, theme, config.citationStyle)}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+            </div>
+          ) : (
+            <div className={`leading-relaxed text-neutral-850 whitespace-pre-line ${isSoWhat ? 'font-serif italic font-medium' : 'font-serif'}`}>
+              {renderRichText(block.rawText, theme, config.citationStyle)}
+            </div>
+          )}
+        </aside>
+      );
+    }
+
+    case 'quote': {
+      return (
+        <blockquote
+          className={`my-3 p-2.5 pl-3.5 border-l-3 italic rounded-r-md ${fontSizeClass} [break-inside:avoid]`}
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: theme.secondaryColor
+          }}
+        >
+          <p className="text-neutral-700 leading-relaxed">
+            "{renderRichText(block.rawText, theme, config.citationStyle)}"
+          </p>
+          {block.author && (
+            <footer
+              className="text-[10px] font-sans font-medium text-right mt-1 not-italic tracking-wide uppercase"
+              style={{ color: theme.primaryColor }}
+            >
+              — {block.author}
+            </footer>
+          )}
+        </blockquote>
+      );
+    }
+
+    case 'list-unordered': {
+      const items = block.nestedListItems || (block.items || block.rawText.split('\n').filter(Boolean)).map((t) => ({ text: t, depth: 0 }));
+      return (
+        <div className={`my-2.5 space-y-1 text-neutral-800 ${fontSizeClass}`}>
+          {items.map((item, i) => {
+            const depth = item.depth || 0;
+            return (
+              <div
+                key={i}
+                data-measure-list-item={i}
+                className={`flex items-start gap-2 leading-relaxed [break-inside:avoid] ${
+                  depth === 1
+                    ? `${isMobileFluid ? 'ml-4 sm:ml-5' : 'ml-5'} text-[0.94em] text-neutral-700`
+                    : depth >= 2
+                    ? `${isMobileFluid ? 'ml-7 sm:ml-9' : 'ml-9'} text-[0.88em] text-neutral-700`
+                    : 'pl-0.5'
+                }`}
+              >
+                <span
+                  className={`shrink-0 mt-0.5 select-none font-sans font-bold ${
+                    depth === 1 ? 'text-[0.82em] text-neutral-600' : depth >= 2 ? 'text-[0.72em] text-neutral-600' : 'text-[0.95em]'
+                  }`}
+                  style={{ color: depth === 0 ? theme.primaryColor : undefined }}
+                >
+                  {depth === 0 ? '•' : depth === 1 ? '•' : '▪'}
+                </span>
+                <div className="flex-1 font-serif">
+                  {renderRichText(item.text, theme, config.citationStyle)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    case 'list-ordered': {
+      const items = block.nestedListItems || (block.items || block.rawText.split('\n').filter(Boolean)).map((t) => ({ text: t, depth: 0 }));
+      let primaryCounter = (block.startIndex !== undefined ? block.startIndex : 1) - 1;
+      return (
+        <div className={`my-2.5 space-y-1 text-neutral-800 font-serif ${fontSizeClass}`}>
+          {items.map((item, i) => {
+            const depth = item.depth || 0;
+            if (depth === 0) primaryCounter++;
+            return (
+              <div
+                key={i}
+                data-measure-list-item={i}
+                className={`flex items-start gap-2 leading-relaxed [break-inside:avoid] ${
+                  depth === 1
+                    ? `${isMobileFluid ? 'ml-4 sm:ml-5' : 'ml-5'} text-[0.94em] text-neutral-700`
+                    : depth >= 2
+                    ? `${isMobileFluid ? 'ml-7 sm:ml-9' : 'ml-9'} text-[0.88em] text-neutral-700`
+                    : 'pl-0.5'
+                }`}
+              >
+                <span
+                  className={`shrink-0 font-sans font-bold select-none pt-0.5 tabular-nums ${
+                    depth === 1 ? 'text-[0.82em] text-neutral-600' : depth >= 2 ? 'text-[0.72em] text-neutral-600' : 'text-[0.88em]'
+                  }`}
+                  style={{ color: depth === 0 ? theme.primaryColor : undefined }}
+                >
+                  {depth === 0 ? `${primaryCounter}.` : depth === 1 ? '•' : '▪'}
+                </span>
+                <div className="flex-1">
+                  {renderRichText(item.text, theme, config.citationStyle)}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      );
+    }
+
+    case 'divider': {
+      return (
+        <div className="my-3.5 flex items-center justify-center gap-3 text-neutral-400 [break-inside:avoid]">
+          <div className="h-[1px] w-12 bg-neutral-300" />
+          <span className="text-[11px] tracking-widest font-serif font-bold">❦</span>
+          <div className="h-[1px] w-12 bg-neutral-300" />
+        </div>
+      );
+    }
+
+    case 'footnote': {
+      return (
+        <div className="my-2 pt-1 text-[10px] text-neutral-500 font-sans border-t border-neutral-200 [break-inside:avoid]">
+          {renderRichText(block.rawText, theme, config.citationStyle)}
+        </div>
+      );
+    }
+
+    default:
+      return <p className="mb-3 text-neutral-800">{renderRichText(block.rawText, theme, config.citationStyle)}</p>;
+  }
+}

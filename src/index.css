@@ -1,0 +1,161 @@
+@import "tailwindcss";
+
+@layer utilities {
+  .hyphens-auto {
+    hyphens: auto;
+    -webkit-hyphens: auto;
+  }
+}
+
+html,
+body {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+}
+
+/* Drop caps are rendered with an explicit floated element for consistent preview & PDF capture */
+
+/* Standardized Screen & Print Publication Sheet */
+.textbook-page-sheet,
+.textbook-measure-sheet,
+#textbook-export-staging,
+#staging-textbook-sheet,
+#textbook-print-container,
+#manual-textbook-sheet {
+  -webkit-text-size-adjust: none;
+  text-size-adjust: none;
+}
+
+.textbook-page-sheet {
+  width: 794px;
+  min-height: 1123px;
+  box-sizing: border-box;
+  padding: 56px 56px 68px 56px;
+  position: relative;
+}
+
+/* Print CSS Specifications for Pure Vector Browser PDF */
+@media print {
+  @page {
+    size: auto;
+    margin: 0;
+  }
+
+  html,
+  body,
+  #root,
+  #root > div,
+  main,
+  main > div,
+  #textbook-print-container,
+  #manual-textbook-sheet,
+  #manual-textbook-sheets-container {
+    display: block !important;
+    position: static !important;
+    float: none !important;
+    background: #ffffff !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    width: 100% !important;
+    height: auto !important;
+    min-height: 0 !important;
+    overflow: visible !important;
+    transform: none !important;
+    opacity: 1 !important;
+    visibility: visible !important;
+    -webkit-text-size-adjust: none !important;
+    text-size-adjust: none !important;
+  }
+
+  /* Force display rules so content is never hidden during print */
+  #textbook-print-container,
+  #manual-textbook-sheet {
+    display: block !important;
+    margin: 0 auto !important;
+    transform: none !important;
+  }
+
+  /* Hide app chrome & staging containers: Navbar, Sidebars, Toolbar, Floating preview pill, toasts, dialogs, staging */
+  nav,
+  aside:not(.textbook-page-sheet aside),
+  header:not(.chapter-opener-header):not(.textbook-page-sheet header),
+  [role="dialog"],
+  .fixed,
+  button:not(.allow-print),
+  .no-print,
+  #textbook-export-staging,
+  #staging-textbook-sheet {
+    display: none !important;
+  }
+
+  .textbook-page-sheet aside {
+    display: block !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+  }
+
+  /* Textbook Page Sheet print styling - Exactly 1 physical page per sheet with ZERO blank pages */
+  .textbook-page-sheet {
+    box-shadow: none !important;
+    border: none !important;
+    margin: 0 auto !important;
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    print-color-adjust: exact !important;
+    -webkit-print-color-adjust: exact !important;
+    -webkit-text-size-adjust: none !important;
+    text-size-adjust: none !important;
+    width: var(--print-page-width, 210mm) !important;
+    max-width: var(--print-page-width, 210mm) !important;
+    height: var(--print-page-height, 297mm) !important;
+    max-height: var(--print-page-height, 297mm) !important;
+    min-height: var(--print-page-height, 297mm) !important;
+    padding: 48px 56px 48px 56px !important;
+    box-sizing: border-box !important;
+    background: #ffffff !important;
+    overflow: hidden !important;
+    display: flex !important;
+    flex-direction: column !important;
+    justify-content: space-between !important;
+    page-break-after: always !important;
+    break-after: page !important;
+  }
+
+  .textbook-page-sheet:last-child {
+    page-break-after: auto !important;
+    break-after: auto !important;
+  }
+
+  /* Prevent table clipping */
+  table, tr, td, th {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* Suppress scrollbars */
+  body {
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+}
+
+/* Custom Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.04);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(0, 0, 0, 0.18);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(0, 0, 0, 0.32);
+}

@@ -1,0 +1,7 @@
+{
+  "name": "Textbook Chapter PDF Designer",
+  "description": "Convert raw chapter text into beautifully typeset, publication-grade textbook PDF chapters with AI-powered automatic styling, pedagogical callout structuring, and manual fine-tuning controls.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
+

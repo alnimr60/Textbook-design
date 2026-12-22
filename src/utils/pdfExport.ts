@@ -1,0 +1,2111 @@
+import {
+  PDFArray,
+  PDFDocument,
+  PDFFont,
+  PDFName,
+  PDFNumber,
+  PDFOperator,
+  PDFOperatorNames,
+  PDFPage,
+  RGB,
+  StandardFonts,
+  beginText,
+  endText,
+  popGraphicsState,
+  pushGraphicsState,
+  rgb,
+  setCharacterSpacing,
+  setFillingColor,
+  setFontAndSize,
+  setTextMatrix,
+  showText
+} from 'pdf-lib';
+import fontkit from '@pdf-lib/fontkit';
+import { jsPDF } from 'jspdf';
+import { toPng, toJpeg } from 'html-to-image';
+import html2canvas from 'html2canvas';
+
+export interface PdfExportProgress {
+  currentPage: number;
+  totalPages: number;
+  status: 'rendering' | 'compiling' | 'saving' | 'done' | 'error';
+  message?: string;
+  errorMessage?: string;
+}
+
+export interface PdfExportResult {
+  blob: Blob;
+  blobUrl: string;
+  filename: string;
+  totalPages: number;
+}
+
+export const FORMAT_DIMENSIONS_MM: Record<string, { width: number; height: number }> = {
+  'A4': { width: 210, height: 297 },
+  'Letter': { width: 215.9, height: 279.4 },
+  'Textbook': { width: 185, height: 260 },
+  'CrownQuarto': { width: 189, height: 246 },
+  'TradePaperback': { width: 152, height: 229 }
+};
+
+/**
+ * Sanitizes chapter titles into clean, filesystem-safe filenames.
+ */
+export function sanitizeFilename(title?: string): string {
+  if (!title) return 'Textbook_Chapter.pdf';
+  const cleaned = title
+    .replace(/["'“”‘’]/g, '')
+    .replace(/[:\\/*?<>|]/g, ' ')
+    .trim()
+    .replace(/\s+/g, '_');
+  return (cleaned || 'Textbook_Chapter') + '.pdf';
+}
+
+// ============================================================================
+// Pure Vector Font Loader & TrueType Embedding Manager
+// ============================================================================
+
+type FontVariantKey = 'normal' | 'bold' | 'italic' | 'bolditalic';
+
+interface LoadedFontEntry {
+  font: PDFFont;
+  fontKey: PDFName | null;
+  supportedCodePoints: Set<number>;
+}
+
+// Persistent session cache of raw TrueType (.ttf) binaries fetched from /api/font-ttf
+const sessionTtfBinaryCache = new Map<string, Uint8Array | null>();
+
+function resolveCanonicalFontFamily(cssFontFamily: string): string {
+  const lower = (cssFontFamily || '').toLowerCase();
+  if (lower.includes('eb garamond')) return 'EB Garamond';
+  if (lower.includes('cormorant garamond') || lower.includes('cormorant')) return 'Cormorant Garamond';
+  if (lower.includes('libre baskerville') || lower.includes('baskerville')) return 'Libre Baskerville';
+  if (lower.includes('crimson pro') || lower.includes('crimson')) return 'Crimson Pro';
+  if (lower.includes('source serif')) return 'Source Serif 4';
+  if (lower.includes('playfair display') || lower.includes('playfair')) return 'Playfair Display';
+  if (lower.includes('cinzel')) return 'Cinzel';
+  if (lower.includes('newsreader')) return 'Newsreader';
+  if (lower.includes('fira code')) return 'Fira Code';
+  if (lower.includes('space mono')) return 'Space Mono';
+  if (lower.includes('space grotesk') || lower.includes('grotesk')) return 'Space Grotesk';
+  if (lower.includes('plus jakarta') || lower.includes('jakarta')) return 'Plus Jakarta Sans';
+  if (lower.includes('inter')) return 'Inter';
+  if (lower.includes('mono') || lower.includes('courier')) return 'Fira Code';
+  if (lower.includes('sans') || lower.includes('system-ui') || lower.includes('arial') || lower.includes('helvetica')) {
+    return 'Inter';
+  }
+  return 'Newsreader';
+}
+
+function getStandardFallbackForFamily(family: string, variant: FontVariantKey): StandardFonts {
+  const lower = family.toLowerCase();
+  const isMono = lower.includes('mono') || lower.includes('code');
+  const isSans =
+    lower.includes('sans') ||
+    lower.includes('inter') ||
+    lower.includes('jakarta') ||
+    lower.includes('grotesk');
+
+  if (isMono) {
+    if (variant === 'bolditalic') return StandardFonts.CourierBoldOblique;
+    if (variant === 'bold') return StandardFonts.CourierBold;
+    if (variant === 'italic') return StandardFonts.CourierOblique;
+    return StandardFonts.Courier;
+  }
+  if (isSans) {
+    if (variant === 'bolditalic') return StandardFonts.HelveticaBoldOblique;
+    if (variant === 'bold') return StandardFonts.HelveticaBold;
+    if (variant === 'italic') return StandardFonts.HelveticaOblique;
+    return StandardFonts.Helvetica;
+  }
+  if (variant === 'bolditalic') return StandardFonts.TimesRomanBoldItalic;
+  if (variant === 'bold') return StandardFonts.TimesRomanBold;
+  if (variant === 'italic') return StandardFonts.TimesRomanItalic;
+  return StandardFonts.TimesRoman;
+}
+
+async function fetchTtfBinary(family: string, variant: FontVariantKey): Promise<Uint8Array | null> {
+  const weight = variant === 'bold' || variant === 'bolditalic' ? '700' : '400';
+  const italic = variant === 'italic' || variant === 'bolditalic' ? '1' : '0';
+  const cacheKey = `${family}:${italic}:${weight}`;
+
+  if (sessionTtfBinaryCache.has(cacheKey)) {
+    return sessionTtfBinaryCache.get(cacheKey) || null;
+  }
+
+  try {
+    const url = `/api/font-ttf?family=${encodeURIComponent(family)}&weight=${weight}&italic=${italic}`;
+    const resp = await fetch(url);
+    if (!resp.ok) {
+      sessionTtfBinaryCache.set(cacheKey, null);
+      return null;
+    }
+    const buf = new Uint8Array(await resp.arrayBuffer());
+    if (buf.length < 1024) {
+      sessionTtfBinaryCache.set(cacheKey, null);
+      return null;
+    }
+    sessionTtfBinaryCache.set(cacheKey, buf);
+    return buf;
+  } catch {
+    sessionTtfBinaryCache.set(cacheKey, null);
+    return null;
+  }
+}
+
+class VectorFontManager {
+  private pdfDoc: PDFDocument;
+  private entries = new Map<string, LoadedFontEntry>();
+  private loadingPromises = new Map<string, Promise<LoadedFontEntry>>();
+
+  constructor(pdfDoc: PDFDocument) {
+    this.pdfDoc = pdfDoc;
+  }
+
+  public async getFontEntry(family: string, variant: FontVariantKey): Promise<LoadedFontEntry> {
+    const key = `${family}::${variant}`;
+    const existing = this.entries.get(key);
+    if (existing) return existing;
+
+    const pending = this.loadingPromises.get(key);
+    if (pending) return pending;
+
+    const promise = (async (): Promise<LoadedFontEntry> => {
+      const ttfBytes = await fetchTtfBinary(family, variant);
+      let font: PDFFont;
+      if (ttfBytes) {
+        try {
+          font = await this.pdfDoc.embedFont(ttfBytes, { subset: false });
+        } catch {
+          font = await this.pdfDoc.embedFont(getStandardFallbackForFamily(family, variant));
+        }
+      } else {
+        font = await this.pdfDoc.embedFont(getStandardFallbackForFamily(family, variant));
+      }
+
+      let supportedCodePoints: Set<number>;
+      try {
+        supportedCodePoints = new Set<number>(font.getCharacterSet());
+      } catch {
+        supportedCodePoints = new Set<number>();
+      }
+
+      const entry: LoadedFontEntry = {
+        font,
+        fontKey: null,
+        supportedCodePoints
+      };
+      this.entries.set(key, entry);
+      return entry;
+    })();
+
+    this.loadingPromises.set(key, promise);
+    return promise;
+  }
+
+  public async ensureFallbackSymbolFonts(): Promise<{
+    notoSansNormal: LoadedFontEntry;
+    notoSansBold: LoadedFontEntry;
+    notoMath: LoadedFontEntry;
+    notoSym2: LoadedFontEntry;
+  }> {
+    const [notoSansNormal, notoSansBold, notoMath, notoSym2] = await Promise.all([
+      this.getFontEntry('Noto Sans', 'normal'),
+      this.getFontEntry('Noto Sans', 'bold'),
+      this.getFontEntry('Noto Sans Math', 'normal'),
+      this.getFontEntry('Noto Sans Symbols 2', 'normal')
+    ]);
+    return { notoSansNormal, notoSansBold, notoMath, notoSym2 };
+  }
+}
+
+// ============================================================================
+// Color & Geometry Helpers
+// ============================================================================
+
+interface ParsedColor {
+  r: number;
+  g: number;
+  b: number;
+  a: number;
+}
+
+class CssColorConverter {
+  private ctx: CanvasRenderingContext2D | null;
+  private cache = new Map<string, ParsedColor>();
+
+  constructor() {
+    const canvas = document.createElement('canvas');
+    canvas.width = 1;
+    canvas.height = 1;
+    this.ctx = canvas.getContext('2d', { willReadFrequently: true });
+  }
+
+  public parse(cssColor: string | null | undefined, elementOpacity: number = 1): ParsedColor {
+    if (!cssColor || cssColor === 'transparent' || cssColor === 'none') {
+      return { r: 0, g: 0, b: 0, a: 0 };
+    }
+
+    const fastRgba = cssColor.match(
+      /^rgba?\(\s*([\d.]+)\s*[,\s]\s*([\d.]+)\s*[,\s]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+%?))?\s*\)$/i
+    );
+    if (fastRgba) {
+      let a = 1;
+      if (fastRgba[4] !== undefined) {
+        a = fastRgba[4].endsWith('%') ? parseFloat(fastRgba[4]) / 100 : parseFloat(fastRgba[4]);
+      }
+      return {
+        r: Math.min(1, Math.max(0, parseFloat(fastRgba[1]) / 255)),
+        g: Math.min(1, Math.max(0, parseFloat(fastRgba[2]) / 255)),
+        b: Math.min(1, Math.max(0, parseFloat(fastRgba[3]) / 255)),
+        a: Math.min(1, Math.max(0, a * elementOpacity))
+      };
+    }
+
+    const cached = this.cache.get(cssColor);
+    if (cached) {
+      return { ...cached, a: Math.min(1, Math.max(0, cached.a * elementOpacity)) };
+    }
+
+    if (!this.ctx) return { r: 0.09, g: 0.09, b: 0.11, a: elementOpacity };
+
+    try {
+      this.ctx.clearRect(0, 0, 1, 1);
+      this.ctx.fillStyle = '#000000';
+      this.ctx.fillStyle = cssColor;
+      this.ctx.fillRect(0, 0, 1, 1);
+      const d = this.ctx.getImageData(0, 0, 1, 1).data;
+      const parsed: ParsedColor = {
+        r: d[0] / 255,
+        g: d[1] / 255,
+        b: d[2] / 255,
+        a: d[3] / 255
+      };
+      this.cache.set(cssColor, parsed);
+      return { ...parsed, a: Math.min(1, Math.max(0, parsed.a * elementOpacity)) };
+    } catch {
+      return { r: 0.09, g: 0.09, b: 0.11, a: elementOpacity };
+    }
+  }
+}
+
+function toPdfRgb(c: ParsedColor): RGB {
+  return rgb(
+    Number(c.r.toFixed(4)),
+    Number(c.g.toFixed(4)),
+    Number(c.b.toFixed(4))
+  );
+}
+
+/**
+ * Builds an SVG path string with top-left origin for rounded rectangles in pdf-lib drawSvgPath.
+ */
+function buildRoundedRectPath(
+  w: number,
+  h: number,
+  tl: number,
+  tr: number,
+  br: number,
+  bl: number
+): string {
+  const maxR = Math.min(w / 2, h / 2);
+  const rTL = Math.min(tl, maxR);
+  const rTR = Math.min(tr, maxR);
+  const rBR = Math.min(br, maxR);
+  const rBL = Math.min(bl, maxR);
+
+  return [
+    `M ${rTL.toFixed(2)} 0`,
+    `L ${(w - rTR).toFixed(2)} 0`,
+    rTR > 0 ? `Q ${w.toFixed(2)} 0 ${w.toFixed(2)} ${rTR.toFixed(2)}` : '',
+    `L ${w.toFixed(2)} ${(h - rBR).toFixed(2)}`,
+    rBR > 0 ? `Q ${w.toFixed(2)} ${h.toFixed(2)} ${(w - rBR).toFixed(2)} ${h.toFixed(2)}` : '',
+    `L ${rBL.toFixed(2)} ${h.toFixed(2)}`,
+    rBL > 0 ? `Q 0 ${h.toFixed(2)} 0 ${(h - rBL).toFixed(2)}` : '',
+    `L 0 ${rTL.toFixed(2)}`,
+    rTL > 0 ? `Q 0 0 ${rTL.toFixed(2)} 0` : '',
+    'Z'
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
+
+function parseBorderRadiusPx(raw: string, wPx: number, hPx: number): number {
+  if (!raw || raw === '0px') return 0;
+  if (raw.endsWith('%')) {
+    return (parseFloat(raw) / 100) * Math.min(wPx, hPx);
+  }
+  return parseFloat(raw) || 0;
+}
+
+// ============================================================================
+// Layer 1: Pure Vector Box Fills, Borders, Dividers, Callout Accents, Table Rules
+// ============================================================================
+
+function drawVectorBoxesAndBorders(
+  page: PDFPage,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number,
+  colorConv: CssColorConverter
+): void {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+
+  // 1. Base page background fill
+  const sheetStyle = window.getComputedStyle(sheet);
+  const sheetBg = colorConv.parse(sheetStyle.backgroundColor || '#ffffff', 1);
+  page.drawRectangle({
+    x: 0,
+    y: 0,
+    width: pageWidthPt,
+    height: pageHeightPt,
+    color: sheetBg.a > 0.01 ? toPdfRgb(sheetBg) : rgb(1, 1, 1)
+  });
+
+  // 2. Traverse descendant HTML elements in paint order
+  const walk = (el: Element) => {
+    if (el instanceof HTMLElement || el instanceof SVGElement) {
+      if (el.classList?.contains('no-print')) return;
+      const st = window.getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) {
+        return;
+      }
+
+      if (el !== sheet && !(el instanceof SVGElement)) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 0.25 && rect.height > 0.25) {
+          const xPt = (rect.left - sheetRect.left) * scaleX;
+          const wPt = rect.width * scaleX;
+          const hPt = rect.height * scaleY;
+          const yBottomPt = pageHeightPt - (rect.bottom - sheetRect.top) * scaleY;
+          const yTopPt = pageHeightPt - (rect.top - sheetRect.top) * scaleY;
+          const elemOpacity = parseFloat(st.opacity || '1');
+
+          // Clip skip if completely outside sheet
+          if (xPt + wPt >= 0 && xPt <= pageWidthPt && yTopPt >= 0 && yBottomPt <= pageHeightPt) {
+            const bg = colorConv.parse(st.backgroundColor, elemOpacity);
+            const rTL = parseBorderRadiusPx(st.borderTopLeftRadius, rect.width, rect.height) * scaleX;
+            const rTR = parseBorderRadiusPx(st.borderTopRightRadius, rect.width, rect.height) * scaleX;
+            const rBR = parseBorderRadiusPx(st.borderBottomRightRadius, rect.width, rect.height) * scaleX;
+            const rBL = parseBorderRadiusPx(st.borderBottomLeftRadius, rect.width, rect.height) * scaleX;
+            const hasRounded = Math.max(rTL, rTR, rBR, rBL) >= 0.75;
+
+            if (bg.a > 0.015) {
+              if (hasRounded && wPt > 2 && hPt > 2) {
+                const path = buildRoundedRectPath(wPt, hPt, rTL, rTR, rBR, rBL);
+                page.drawSvgPath(path, {
+                  x: xPt,
+                  y: yTopPt,
+                  color: toPdfRgb(bg),
+                  opacity: bg.a
+                });
+              } else {
+                page.drawRectangle({
+                  x: xPt,
+                  y: yBottomPt,
+                  width: wPt,
+                  height: hPt,
+                  color: toPdfRgb(bg),
+                  opacity: bg.a
+                });
+              }
+            }
+
+            // Vector borders (each side independently supports callout left accent bars, booktabs rules, headers, footers)
+            const bTopW = (parseFloat(st.borderTopWidth) || 0) * scaleY;
+            const bRightW = (parseFloat(st.borderRightWidth) || 0) * scaleX;
+            const bBottomW = (parseFloat(st.borderBottomWidth) || 0) * scaleY;
+            const bLeftW = (parseFloat(st.borderLeftWidth) || 0) * scaleX;
+
+            const cTop = colorConv.parse(st.borderTopColor, elemOpacity);
+            const cRight = colorConv.parse(st.borderRightColor, elemOpacity);
+            const cBottom = colorConv.parse(st.borderBottomColor, elemOpacity);
+            const cLeft = colorConv.parse(st.borderLeftColor, elemOpacity);
+
+            const hasTop = bTopW > 0.05 && st.borderTopStyle !== 'none' && cTop.a > 0.015;
+            const hasRight = bRightW > 0.05 && st.borderRightStyle !== 'none' && cRight.a > 0.015;
+            const hasBottom = bBottomW > 0.05 && st.borderBottomStyle !== 'none' && cBottom.a > 0.015;
+            const hasLeft = bLeftW > 0.05 && st.borderLeftStyle !== 'none' && cLeft.a > 0.015;
+
+            const uniformRoundedBorder =
+              hasRounded &&
+              hasTop &&
+              hasRight &&
+              hasBottom &&
+              hasLeft &&
+              Math.abs(bTopW - bRightW) < 0.25 &&
+              Math.abs(bTopW - bBottomW) < 0.25 &&
+              Math.abs(bTopW - bLeftW) < 0.25 &&
+              Math.abs(cTop.r - cLeft.r) < 0.02 &&
+              Math.abs(cTop.g - cLeft.g) < 0.02 &&
+              Math.abs(cTop.b - cLeft.b) < 0.02;
+
+            if (uniformRoundedBorder && wPt > 2 && hPt > 2) {
+              const path = buildRoundedRectPath(wPt, hPt, rTL, rTR, rBR, rBL);
+              page.drawSvgPath(path, {
+                x: xPt,
+                y: yTopPt,
+                borderColor: toPdfRgb(cTop),
+                borderWidth: bTopW,
+                borderOpacity: cTop.a
+              });
+            } else {
+              if (hasTop) {
+                page.drawRectangle({
+                  x: xPt,
+                  y: yTopPt - bTopW,
+                  width: wPt,
+                  height: bTopW,
+                  color: toPdfRgb(cTop),
+                  opacity: cTop.a
+                });
+              }
+              if (hasBottom) {
+                page.drawRectangle({
+                  x: xPt,
+                  y: yBottomPt,
+                  width: wPt,
+                  height: bBottomW,
+                  color: toPdfRgb(cBottom),
+                  opacity: cBottom.a
+                });
+              }
+              if (hasLeft) {
+                page.drawRectangle({
+                  x: xPt,
+                  y: yBottomPt,
+                  width: bLeftW,
+                  height: hPt,
+                  color: toPdfRgb(cLeft),
+                  opacity: cLeft.a
+                });
+              }
+              if (hasRight) {
+                page.drawRectangle({
+                  x: xPt + wPt - bRightW,
+                  y: yBottomPt,
+                  width: bRightW,
+                  height: hPt,
+                  color: toPdfRgb(cRight),
+                  opacity: cRight.a
+                });
+              }
+            }
+          }
+        }
+      }
+
+      if (el instanceof SVGElement) {
+        return; // SVG graphics are handled in Layer 2
+      }
+    }
+
+    for (let i = 0; i < el.children.length; i++) {
+      walk(el.children[i]);
+    }
+  };
+
+  walk(sheet);
+}
+
+// ============================================================================
+// Layer 2: Crisp High-DPI Transparent SVG Icons & Flowcharts
+// ============================================================================
+
+async function drawVectorSheetSvgs(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number
+): Promise<void> {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+  const svgs = Array.from(sheet.querySelectorAll('svg'));
+
+  for (const svg of svgs) {
+    try {
+      if (svg.closest('.no-print')) continue;
+      const st = window.getComputedStyle(svg);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) {
+        continue;
+      }
+
+      const rect = svg.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+
+      const xPt = (rect.left - sheetRect.left) * scaleX;
+      const wPt = rect.width * scaleX;
+      const hPt = rect.height * scaleY;
+      const yBottomPt = pageHeightPt - (rect.bottom - sheetRect.top) * scaleY;
+
+      const clone = svg.cloneNode(true) as SVGSVGElement;
+      clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+      clone.setAttribute('width', String(Math.ceil(rect.width)));
+      clone.setAttribute('height', String(Math.ceil(rect.height)));
+
+      const computedColor = st.color || '#111827';
+      clone.style.color = computedColor;
+      if (!clone.getAttribute('stroke') && st.stroke && st.stroke !== 'none') {
+        clone.setAttribute('stroke', st.stroke === 'currentColor' ? computedColor : st.stroke);
+      }
+
+      const serializer = new XMLSerializer();
+      let svgMarkup = serializer.serializeToString(clone);
+      svgMarkup = svgMarkup.replace(/currentColor/g, computedColor);
+
+      const loadSvgImage = (src: string) =>
+        new Promise<HTMLImageElement>((resolve, reject) => {
+          const image = new Image();
+          image.onload = () => resolve(image);
+          image.onerror = reject;
+          image.src = src;
+        });
+
+      const svgDataUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgMarkup)}`;
+      let svgBlobUrl: string | null = null;
+
+      try {
+        let img: HTMLImageElement;
+        try {
+          img = await loadSvgImage(svgDataUrl);
+        } catch {
+          const svgBlob = new Blob([svgMarkup], { type: 'image/svg+xml;charset=utf-8' });
+          svgBlobUrl = URL.createObjectURL(svgBlob);
+          img = await loadSvgImage(svgBlobUrl);
+        }
+
+        const density = 4;
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(16, Math.round(rect.width * density));
+        canvas.height = Math.max(16, Math.round(rect.height * density));
+        const ctx = canvas.getContext('2d');
+        if (!ctx) continue;
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+
+        const pngDataUrl = canvas.toDataURL('image/png');
+        const pngBytes = dataUrlToUint8Array(pngDataUrl);
+        const embeddedPng = await pdfDoc.embedPng(pngBytes);
+        page.drawImage(embeddedPng, {
+          x: xPt,
+          y: yBottomPt,
+          width: wPt,
+          height: hPt
+        });
+      } finally {
+        if (svgBlobUrl) {
+          URL.revokeObjectURL(svgBlobUrl);
+        }
+      }
+    } catch {
+      // Skip non-serializable SVG without halting vector export
+    }
+  }
+}
+
+// ============================================================================
+// Layer 3: Pure Vector TrueType Typography with Exact DOM Word Positioning (TJ)
+// ============================================================================
+
+interface VectorWordToken {
+  text: string;
+  xPt: number;
+  yTopPt: number;
+  widthPt: number;
+  heightPt: number;
+  baselineYPt: number; // In PDF coordinates (distance from page bottom, UP is positive)
+  fontSizePt: number;
+  letterSpacingPt: number;
+  fontFamily: string;
+  fontStyle: FontVariantKey;
+  color: ParsedColor;
+  colorKey: string;
+  isDropCap: boolean;
+  isSubOrSuper: boolean;
+  hasTrailingSpace: boolean;
+}
+
+function applyCssTextTransform(word: string, transform: string, isFirstWordInElement: boolean): string {
+  if (!transform || transform === 'none') return word;
+  if (transform === 'uppercase') return word.toUpperCase();
+  if (transform === 'lowercase') return word.toLowerCase();
+  if (transform === 'capitalize') {
+    if (!word) return word;
+    if (isFirstWordInElement || /^[a-zA-Z]/.test(word)) {
+      return word.charAt(0).toUpperCase() + word.slice(1);
+    }
+  }
+  return word;
+}
+
+function normalizeSymbolPunctuation(str: string): string {
+  return str
+    .replace(/\r\n|\r|\n/g, ' ')
+    .replace(/\u00A0|\u202F/g, ' ');
+}
+
+function extractVectorWordTokens(
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number,
+  colorConv: CssColorConverter
+): VectorWordToken[] {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+
+  const measureCanvas = document.createElement('canvas');
+  measureCanvas.width = 64;
+  measureCanvas.height = 64;
+  const measureCtx = measureCanvas.getContext('2d');
+  const metricsCache = new Map<string, { ascentPx: number; descentPx: number }>();
+
+  const getFontMetrics = (style: CSSStyleDeclaration, fontSizePx: number) => {
+    const key = `${style.fontStyle}|${style.fontWeight}|${fontSizePx.toFixed(2)}|${style.fontFamily}`;
+    const cached = metricsCache.get(key);
+    if (cached) return cached;
+
+    let ascentPx = fontSizePx * 0.78;
+    let descentPx = fontSizePx * 0.22;
+    if (measureCtx) {
+      measureCtx.font = `${style.fontStyle || 'normal'} ${style.fontWeight || '400'} ${fontSizePx}px ${style.fontFamily || 'serif'}`;
+      const m = measureCtx.measureText('MgypqÁÉ');
+      if (m.fontBoundingBoxAscent > 0 && m.fontBoundingBoxDescent >= 0) {
+        ascentPx = m.fontBoundingBoxAscent;
+        descentPx = m.fontBoundingBoxDescent;
+      } else if (m.actualBoundingBoxAscent > 0) {
+        ascentPx = m.actualBoundingBoxAscent;
+        descentPx = Math.max(0, m.actualBoundingBoxDescent);
+      }
+    }
+    const res = { ascentPx, descentPx };
+    metricsCache.set(key, res);
+    return res;
+  };
+
+  const range = document.createRange();
+  const rawTokens: VectorWordToken[] = [];
+
+  const walker = document.createTreeWalker(sheet, NodeFilter.SHOW_TEXT, {
+    acceptNode(node) {
+      if (!node.textContent || !node.textContent.trim()) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      const parent = node.parentElement;
+      if (!parent) return NodeFilter.FILTER_REJECT;
+      if (parent.closest('svg')) return NodeFilter.FILTER_REJECT;
+      const noPrintAncestor = parent.closest('.no-print');
+      if (noPrintAncestor && noPrintAncestor !== sheet && sheet.contains(noPrintAncestor)) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      const style = window.getComputedStyle(parent);
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity || '1') <= 0.01) {
+        return NodeFilter.FILTER_REJECT;
+      }
+      return NodeFilter.FILTER_ACCEPT;
+    }
+  });
+
+  let currentNode = walker.nextNode();
+  while (currentNode) {
+    const textNode = currentNode as Text;
+    const rawText = textNode.textContent || '';
+    const parent = textNode.parentElement;
+
+    if (parent) {
+      const style = window.getComputedStyle(parent);
+      const isBold = parseInt(style.fontWeight, 10) >= 600 || style.fontWeight === 'bold';
+      const isItalic = style.fontStyle === 'italic' || style.fontStyle === 'oblique';
+      const fontStyle: FontVariantKey =
+        isBold && isItalic ? 'bolditalic' : isBold ? 'bold' : isItalic ? 'italic' : 'normal';
+
+      const fontFamily = resolveCanonicalFontFamily(style.fontFamily || '');
+      const cssFontSizePx = parseFloat(style.fontSize) || 14;
+      const fontSizePt = Math.max(4, Math.min(72, cssFontSizePx * scaleX));
+      const rawLetterSpacing = parseFloat(style.letterSpacing);
+      const letterSpacingPt = Number.isFinite(rawLetterSpacing) ? rawLetterSpacing * scaleX : 0;
+
+      const opacity = parseFloat(style.opacity || '1');
+      const color = colorConv.parse(style.color || '#171717', opacity);
+      const colorKey = `${color.r.toFixed(3)},${color.g.toFixed(3)},${color.b.toFixed(3)},${color.a.toFixed(2)}`;
+
+      const isDropCap = Boolean(parent.closest('[data-drop-cap="true"]'));
+      const vAlign = style.verticalAlign || '';
+      const isSubOrSuper =
+        vAlign === 'super' ||
+        vAlign === 'sub' ||
+        Boolean(parent.closest('sup, sub'));
+
+      const { ascentPx, descentPx } = getFontMetrics(style, cssFontSizePx);
+      const textTransform = style.textTransform || 'none';
+
+      const wordRegex = /\S+/g;
+      let match: RegExpExecArray | null;
+      let wordIdxInNode = 0;
+
+      while ((match = wordRegex.exec(rawText)) !== null) {
+        const start = match.index;
+        const end = start + match[0].length;
+        const transformed = normalizeSymbolPunctuation(
+          applyCssTextTransform(match[0], textTransform, wordIdxInNode === 0)
+        );
+        wordIdxInNode++;
+
+        if (!transformed) continue;
+
+        try {
+          range.setStart(textNode, start);
+          range.setEnd(textNode, end);
+          const clientRects = Array.from(range.getClientRects()).filter(
+            (r) => r.width > 0.15 && r.height > 0.15
+          );
+          if (clientRects.length === 0) continue;
+
+          // Usually 1 rect; if a long token wrapped across inline lines without spaces, render primary rect
+          const rect = clientRects[0];
+          const xPt = (rect.left - sheetRect.left) * scaleX;
+          const yTopPt = (rect.top - sheetRect.top) * scaleY;
+          const widthPt = rect.width * scaleX;
+          const heightPt = rect.height * scaleY;
+
+          // Compute exact baseline relative to inline rect top using Canvas font metrics
+          const halfLeadingPx = (rect.height - (ascentPx + descentPx)) / 2;
+          const baselineFromTopPx = rect.top - sheetRect.top + halfLeadingPx + ascentPx;
+          const baselineYPt = pageHeightPt - baselineFromTopPx * scaleY;
+
+          if (
+            xPt + widthPt < -2 ||
+            xPt > pageWidthPt + 2 ||
+            baselineYPt < -10 ||
+            baselineYPt > pageHeightPt + 10
+          ) {
+            continue;
+          }
+
+          rawTokens.push({
+            text: transformed,
+            xPt,
+            yTopPt,
+            widthPt,
+            heightPt,
+            baselineYPt,
+            fontSizePt,
+            letterSpacingPt,
+            fontFamily,
+            fontStyle,
+            color,
+            colorKey,
+            isDropCap,
+            isSubOrSuper,
+            hasTrailingSpace: false
+          });
+        } catch {
+          // Skip invalid DOM Range offsets safely
+        }
+      }
+    }
+
+    currentNode = walker.nextNode();
+  }
+
+  // Group into physical visual lines (preserving column DOM order) so words on a line
+  // share an exact horizontal baseline and know whether a trailing space follows them.
+  const unified: VectorWordToken[] = [];
+  let lineGroup: VectorWordToken[] = [];
+  let prev: VectorWordToken | null = null;
+
+  const flushLine = (group: VectorWordToken[]) => {
+    if (group.length === 0) return;
+    const regularPool = group.filter((g) => !g.isDropCap && !g.isSubOrSuper);
+    const baselinePool = regularPool.length > 0 ? regularPool : group;
+    const avgBaselineYPt =
+      baselinePool.reduce((sum, t) => sum + t.baselineYPt, 0) / baselinePool.length;
+
+    for (let i = 0; i < group.length; i++) {
+      const t = group[i];
+      if (!t.isDropCap && !t.isSubOrSuper) {
+        t.baselineYPt = avgBaselineYPt;
+      }
+      if (i < group.length - 1) {
+        const nextT = group[i + 1];
+        const gapPt = nextT.xPt - (t.xPt + t.widthPt);
+        // Never insert an artificial space between a drop-cap first letter and the rest of its word
+        t.hasTrailingSpace = !t.isDropCap && gapPt >= 0.4;
+      } else {
+        t.hasTrailingSpace = false;
+      }
+      unified.push(t);
+    }
+  };
+
+  for (let i = 0; i < rawTokens.length; i++) {
+    const tok = rawTokens[i];
+    const heightRatio =
+      prev && Math.min(tok.heightPt, prev.heightPt) > 0
+        ? Math.max(tok.heightPt, prev.heightPt) / Math.min(tok.heightPt, prev.heightPt)
+        : 1;
+
+    const isSamePhysicalLine =
+      prev !== null &&
+      !tok.isDropCap &&
+      !prev.isDropCap &&
+      !tok.isSubOrSuper &&
+      !prev.isSubOrSuper &&
+      heightRatio <= 1.55 &&
+      Math.abs(tok.baselineYPt - prev.baselineYPt) < Math.max(tok.fontSizePt, prev.fontSizePt) * 0.45 &&
+      tok.xPt >= prev.xPt - 1;
+
+    if (!isSamePhysicalLine) {
+      flushLine(lineGroup);
+      lineGroup = [tok];
+    } else {
+      lineGroup.push(tok);
+    }
+    prev = tok;
+  }
+
+  flushLine(lineGroup);
+  return unified;
+}
+
+/**
+ * Splits a string into contiguous runs mapped to whichever embedded font natively owns each code point.
+ * Any ultra-rare emoji unsupported by all TrueType fonts is safely omitted from raw glyph output (and can be skipped cleanly).
+ */
+function splitByFontSupport(
+  text: string,
+  primary: LoadedFontEntry,
+  fallbacks: LoadedFontEntry[]
+): Array<{ text: string; entry: LoadedFontEntry }> {
+  const result: Array<{ text: string; entry: LoadedFontEntry }> = [];
+  let curEntry: LoadedFontEntry | null = null;
+  let curStr = '';
+
+  const pickEntryForCodePoint = (cp: number): LoadedFontEntry | null => {
+    if (primary.supportedCodePoints.size === 0 || primary.supportedCodePoints.has(cp)) {
+      return primary;
+    }
+    for (const fb of fallbacks) {
+      if (fb.supportedCodePoints.has(cp)) {
+        return fb;
+      }
+    }
+    return null;
+  };
+
+  for (const ch of text) {
+    const cp = ch.codePointAt(0);
+    if (cp === undefined) continue;
+    const chosen = pickEntryForCodePoint(cp);
+    if (!chosen) continue;
+
+    if (curEntry === chosen) {
+      curStr += ch;
+    } else {
+      if (curEntry && curStr) {
+        result.push({ text: curStr, entry: curEntry });
+      }
+      curEntry = chosen;
+      curStr = ch;
+    }
+  }
+
+  if (curEntry && curStr) {
+    result.push({ text: curStr, entry: curEntry });
+  }
+  return result;
+}
+
+async function drawVectorTextLayer(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  fontManager: VectorFontManager,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number,
+  colorConv: CssColorConverter
+): Promise<void> {
+  const tokens = extractVectorWordTokens(sheet, sheetRect, pageWidthPt, pageHeightPt, colorConv);
+  if (tokens.length === 0) return;
+
+  const pageFontKeys = new Map<PDFFont, PDFName>();
+  const getPageFontKey = (entry: LoadedFontEntry): PDFName => {
+    let key = pageFontKeys.get(entry.font);
+    if (!key) {
+      page.setFont(entry.font);
+      key = (page as unknown as { fontKey: PDFName }).fontKey;
+      pageFontKeys.set(entry.font, key);
+    }
+    return key;
+  };
+
+  // Preload every family/variant needed on this page in parallel
+  const uniquePairs = new Map<string, { family: string; style: FontVariantKey }>();
+  for (const t of tokens) {
+    const k = `${t.fontFamily}::${t.fontStyle}`;
+    if (!uniquePairs.has(k)) {
+      uniquePairs.set(k, { family: t.fontFamily, style: t.fontStyle });
+    }
+  }
+  await Promise.all(
+    Array.from(uniquePairs.values()).map((p) => fontManager.getFontEntry(p.family, p.style))
+  );
+
+  // Lazy-load symbol fallback fonts ONLY if at least one character on this page is missing from its primary font
+  let needsSymbolFallbacks = false;
+  for (const t of tokens) {
+    const entry = await fontManager.getFontEntry(t.fontFamily, t.fontStyle);
+    if (entry.supportedCodePoints.size > 0) {
+      for (const ch of t.text) {
+        const cp = ch.codePointAt(0);
+        if (cp !== undefined && !entry.supportedCodePoints.has(cp)) {
+          needsSymbolFallbacks = true;
+          break;
+        }
+      }
+    }
+    if (needsSymbolFallbacks) break;
+  }
+
+  let fallbackListNormal: LoadedFontEntry[] = [];
+  let fallbackListBold: LoadedFontEntry[] = [];
+  if (needsSymbolFallbacks) {
+    const symbolFallbacks = await fontManager.ensureFallbackSymbolFonts();
+    fallbackListNormal = [
+      symbolFallbacks.notoSansNormal,
+      symbolFallbacks.notoMath,
+      symbolFallbacks.notoSym2
+    ];
+    fallbackListBold = [
+      symbolFallbacks.notoSansBold,
+      symbolFallbacks.notoSansNormal,
+      symbolFallbacks.notoMath,
+      symbolFallbacks.notoSym2
+    ];
+  }
+
+  // Group adjacent same-style tokens on the same physical line into continuous TJ runs
+  // so PDF viewers select whole phrases seamlessly with exact DOM word coordinates.
+  interface TextRunGroup {
+    tokens: VectorWordToken[];
+    entry: LoadedFontEntry;
+    fontSizePt: number;
+    letterSpacingPt: number;
+    baselineYPt: number;
+    color: ParsedColor;
+    colorKey: string;
+    isBold: boolean;
+  }
+
+  const runs: TextRunGroup[] = [];
+  let activeRun: TextRunGroup | null = null;
+
+  for (const tok of tokens) {
+    const entry = await fontManager.getFontEntry(tok.fontFamily, tok.fontStyle);
+    const canJoin =
+      activeRun !== null &&
+      activeRun.entry === entry &&
+      Math.abs(activeRun.fontSizePt - tok.fontSizePt) < 0.08 &&
+      Math.abs(activeRun.letterSpacingPt - tok.letterSpacingPt) < 0.08 &&
+      Math.abs(activeRun.baselineYPt - tok.baselineYPt) < 0.15 &&
+      activeRun.colorKey === tok.colorKey &&
+      !tok.isDropCap &&
+      !tok.isSubOrSuper &&
+      !activeRun.tokens[activeRun.tokens.length - 1].isDropCap &&
+      !activeRun.tokens[activeRun.tokens.length - 1].isSubOrSuper &&
+      (() => {
+        const last = activeRun.tokens[activeRun.tokens.length - 1];
+        const gap = tok.xPt - (last.xPt + last.widthPt);
+        return gap >= -1.0 && gap <= tok.fontSizePt * 1.35;
+      })();
+
+    if (canJoin && activeRun) {
+      activeRun.tokens.push(tok);
+    } else {
+      if (activeRun) runs.push(activeRun);
+      activeRun = {
+        tokens: [tok],
+        entry,
+        fontSizePt: tok.fontSizePt,
+        letterSpacingPt: tok.letterSpacingPt,
+        baselineYPt: tok.baselineYPt,
+        color: tok.color,
+        colorKey: tok.colorKey,
+        isBold: tok.fontStyle === 'bold' || tok.fontStyle === 'bolditalic'
+      };
+    }
+  }
+  if (activeRun) runs.push(activeRun);
+
+  const operators: PDFOperator[] = [pushGraphicsState(), beginText()];
+  let lastColorKey = '';
+  let lastFontKeyName = '';
+  let lastFontSizeStr = '';
+  let lastCharSpaceStr = '';
+  let lastTzStr = '100.00';
+  let lastLineBaselineY = -9999;
+  let lastLineVisualEndX = -9999;
+  let lastLineHadTrailingSpace = false;
+  let emitted = false;
+
+  const setTzIfNeeded = (pct: number) => {
+    const s = pct.toFixed(2);
+    if (s !== lastTzStr) {
+      operators.push(PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(Number(s))]));
+      lastTzStr = s;
+    }
+  };
+
+  for (const run of runs) {
+    const fallbacks = run.isBold ? fallbackListBold : fallbackListNormal;
+    const firstTok = run.tokens[0];
+    const lastTokInRun = run.tokens[run.tokens.length - 1];
+
+    const fullRunText = run.tokens.map((t) => (t.hasTrailingSpace ? `${t.text} ` : t.text)).join('');
+    const primarySegments = needsSymbolFallbacks
+      ? splitByFontSupport(fullRunText, run.entry, fallbacks)
+      : [{ text: fullRunText, entry: run.entry }];
+    const isSinglePrimaryFont =
+      primarySegments.length === 1 && primarySegments[0].entry === run.entry;
+
+    if (run.colorKey !== lastColorKey) {
+      operators.push(setFillingColor(toPdfRgb(run.color)));
+      lastColorKey = run.colorKey;
+    }
+
+    const rawCsPt = Math.abs(run.letterSpacingPt) > 0.05 ? run.letterSpacingPt : 0;
+
+    // Non-overlapping anchor check against previous run on the same physical visual line
+    const sameLineAsPrevRun = Math.abs(run.baselineYPt - lastLineBaselineY) < Math.max(run.fontSizePt * 0.45, 2.0);
+    let runStartX = firstTok.xPt;
+    if (
+      sameLineAsPrevRun &&
+      lastLineVisualEndX > -9000 &&
+      firstTok.xPt >= lastLineVisualEndX - run.fontSizePt * 1.5
+    ) {
+      const minGap = lastLineHadTrailingSpace ? Math.max(run.fontSizePt * 0.18, 1.2) : -0.3;
+      if (runStartX < lastLineVisualEndX + minGap) {
+        runStartX = lastLineVisualEndX + minGap;
+      }
+    }
+
+    if (isSinglePrimaryFont) {
+      // Compute wordScale (Tz) so embedded font glyph widths match DOM word widths without colliding or leaving wide gaps
+      let domWordsWidthPt = 0;
+      let ttfWordsWidthPt = 0;
+      for (const tok of run.tokens) {
+        domWordsWidthPt += tok.widthPt;
+        try {
+          ttfWordsWidthPt +=
+            run.entry.font.widthOfTextAtSize(tok.text, run.fontSizePt) +
+            Math.max(0, tok.text.length - 1) * rawCsPt;
+        } catch {
+          ttfWordsWidthPt += tok.widthPt;
+        }
+      }
+
+      const rawScale =
+        ttfWordsWidthPt > 1 && domWordsWidthPt > 1 ? domWordsWidthPt / ttfWordsWidthPt : 1;
+      const wordScale = Math.min(1.22, Math.max(0.74, rawScale));
+      const tzPct = Math.abs(wordScale - 1) <= 0.015 ? 100 : wordScale * 100;
+      const effectiveScale = tzPct / 100;
+      const effectiveTc = effectiveScale > 0 ? Number((rawCsPt / effectiveScale).toFixed(3)) : 0;
+
+      setTzIfNeeded(tzPct);
+
+      const csStr = effectiveTc.toFixed(3);
+      if (csStr !== lastCharSpaceStr) {
+        operators.push(setCharacterSpacing(effectiveTc));
+        lastCharSpaceStr = csStr;
+      }
+
+      const fKey = getPageFontKey(run.entry);
+      const sizeStr = run.fontSizePt.toFixed(2);
+      if (fKey.asString() !== lastFontKeyName || sizeStr !== lastFontSizeStr) {
+        operators.push(setFontAndSize(fKey, Number(sizeStr)));
+        lastFontKeyName = fKey.asString();
+        lastFontSizeStr = sizeStr;
+      }
+
+      operators.push(
+        setTextMatrix(
+          1,
+          0,
+          0,
+          1,
+          Number(runStartX.toFixed(2)),
+          Number(run.baselineYPt.toFixed(2))
+        )
+      );
+
+      try {
+        if (run.tokens.length === 1) {
+          const singleStr = firstTok.hasTrailingSpace ? `${firstTok.text} ` : firstTok.text;
+          operators.push(showText(run.entry.font.encodeText(singleStr)));
+          const wordOnlyW =
+            (run.entry.font.widthOfTextAtSize(firstTok.text, run.fontSizePt) +
+              firstTok.text.length * effectiveTc) *
+            effectiveScale;
+          lastLineVisualEndX = runStartX + wordOnlyW;
+          lastLineBaselineY = run.baselineYPt;
+          lastLineHadTrailingSpace = firstTok.hasTrailingSpace;
+          emitted = true;
+        } else {
+          const tjArr = PDFArray.withContext(pdfDoc.context);
+          let cursorX = runStartX;
+          let prevWordEndX = runStartX;
+
+          for (let ti = 0; ti < run.tokens.length; ti++) {
+            const tok = run.tokens[ti];
+            let wordStartX = cursorX;
+
+            if (ti > 0) {
+              const prevTok = run.tokens[ti - 1];
+              const minSafeX = prevTok.hasTrailingSpace
+                ? prevWordEndX + Math.max(run.fontSizePt * 0.18, 1.2)
+                : prevWordEndX - 0.3;
+              const targetX = Math.max(tok.xPt, minSafeX);
+              const deltaPt = targetX - cursorX;
+              if (Math.abs(deltaPt) > 0.05) {
+                const adj = Math.round((-deltaPt / (run.fontSizePt * effectiveScale)) * 1000);
+                if (adj !== 0) {
+                  tjArr.push(PDFNumber.of(adj));
+                  cursorX += (-adj / 1000) * run.fontSizePt * effectiveScale;
+                }
+              }
+              wordStartX = cursorX;
+            }
+
+            const wordOnlyW =
+              (run.entry.font.widthOfTextAtSize(tok.text, run.fontSizePt) +
+                tok.text.length * effectiveTc) *
+              effectiveScale;
+            prevWordEndX = wordStartX + wordOnlyW;
+
+            const piece = tok.hasTrailingSpace ? `${tok.text} ` : tok.text;
+            tjArr.push(run.entry.font.encodeText(piece));
+            const pieceW =
+              (run.entry.font.widthOfTextAtSize(piece, run.fontSizePt) +
+                piece.length * effectiveTc) *
+              effectiveScale;
+            cursorX = wordStartX + pieceW;
+          }
+
+          operators.push(PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [tjArr]));
+          lastLineVisualEndX = prevWordEndX;
+          lastLineBaselineY = run.baselineYPt;
+          lastLineHadTrailingSpace = lastTokInRun.hasTrailingSpace;
+          emitted = true;
+        }
+      } catch {
+        // Skip unencodable token run safely
+      }
+    } else {
+      // Multi-font / Symbol-containing run: reset Tz to 100 and draw each segment without overlap
+      setTzIfNeeded(100);
+      const csPt = Number(rawCsPt.toFixed(3));
+      const csStr = csPt.toFixed(3);
+      if (csStr !== lastCharSpaceStr) {
+        operators.push(setCharacterSpacing(csPt));
+        lastCharSpaceStr = csStr;
+      }
+
+      let curLineX = runStartX;
+      for (let ti = 0; ti < run.tokens.length; ti++) {
+        const tok = run.tokens[ti];
+        const minGap = ti > 0 && run.tokens[ti - 1].hasTrailingSpace ? Math.max(run.fontSizePt * 0.18, 1.2) : 0;
+        let segX = ti === 0 ? runStartX : Math.max(tok.xPt, curLineX + minGap);
+        const wordStr = tok.hasTrailingSpace ? `${tok.text} ` : tok.text;
+        const segments = splitByFontSupport(wordStr, run.entry, fallbacks);
+
+        for (const seg of segments) {
+          try {
+            const fKey = getPageFontKey(seg.entry);
+            const sizeStr = run.fontSizePt.toFixed(2);
+            if (fKey.asString() !== lastFontKeyName || sizeStr !== lastFontSizeStr) {
+              operators.push(setFontAndSize(fKey, Number(sizeStr)));
+              lastFontKeyName = fKey.asString();
+              lastFontSizeStr = sizeStr;
+            }
+            operators.push(
+              setTextMatrix(1, 0, 0, 1, Number(segX.toFixed(2)), Number(run.baselineYPt.toFixed(2))),
+              showText(seg.entry.font.encodeText(seg.text))
+            );
+            segX += seg.entry.font.widthOfTextAtSize(seg.text, run.fontSizePt) + seg.text.length * csPt;
+            emitted = true;
+          } catch {
+            // Skip unencodable glyph cleanly
+          }
+        }
+        curLineX = segX;
+      }
+      lastLineVisualEndX = curLineX;
+      lastLineBaselineY = run.baselineYPt;
+      lastLineHadTrailingSpace = lastTokInRun.hasTrailingSpace;
+    }
+  }
+
+  if (emitted) {
+    if (lastTzStr !== '100.00') {
+      operators.push(PDFOperator.of(PDFOperatorNames.SetTextHorizontalScaling, [PDFNumber.of(100)]));
+    }
+    if (lastCharSpaceStr !== '0.000') {
+      operators.push(setCharacterSpacing(0));
+    }
+    operators.push(endText(), popGraphicsState());
+    page.pushOperators(...operators);
+  }
+}
+
+// ============================================================================
+// Hidden Mobile Ancestor & Zoom Transform Helpers
+// ============================================================================
+
+interface RestorableStyle {
+  el: HTMLElement;
+  prevDisplay: string;
+  prevPosition: string;
+  prevLeft: string;
+  prevTop: string;
+  prevVisibility: string;
+  prevPointerEvents: string;
+}
+
+function temporarilyRevealHiddenSheetAncestors(sheets: HTMLElement[]): () => void {
+  const modified: RestorableStyle[] = [];
+  const seen = new Set<HTMLElement>();
+
+  for (const sheet of sheets) {
+    let cur: HTMLElement | null = sheet;
+    while (cur && cur !== document.body) {
+      if (!seen.has(cur)) {
+        const cs = window.getComputedStyle(cur);
+        if (cs.display === 'none') {
+          seen.add(cur);
+          modified.push({
+            el: cur,
+            prevDisplay: cur.style.display,
+            prevPosition: cur.style.position,
+            prevLeft: cur.style.left,
+            prevTop: cur.style.top,
+            prevVisibility: cur.style.visibility,
+            prevPointerEvents: cur.style.pointerEvents
+          });
+          cur.style.display = 'block';
+          cur.style.position = 'fixed';
+          cur.style.left = '-99999px';
+          cur.style.top = '0';
+          cur.style.visibility = 'visible';
+          cur.style.pointerEvents = 'none';
+        }
+      }
+      cur = cur.parentElement;
+    }
+  }
+
+  if (modified.length > 0) {
+    void document.body.offsetHeight;
+  }
+
+  return () => {
+    for (const item of modified) {
+      item.el.style.display = item.prevDisplay;
+      item.el.style.position = item.prevPosition;
+      item.el.style.left = item.prevLeft;
+      item.el.style.top = item.prevTop;
+      item.el.style.visibility = item.prevVisibility;
+      item.el.style.pointerEvents = item.prevPointerEvents;
+    }
+  };
+}
+
+// ============================================================================
+// Emergency Fallback Rasterizer (only triggered if vector pipeline throws)
+// ============================================================================
+
+function replaceCssFunction(
+  input: string,
+  fnNames: string[],
+  replacer: (fullExpr: string) => string
+): string {
+  const lower = input.toLowerCase();
+  let out = '';
+  let i = 0;
+
+  while (i < input.length) {
+    let matchedName: string | null = null;
+    for (const name of fnNames) {
+      const prefix = `${name}(`;
+      if (lower.startsWith(prefix, i)) {
+        const prevChar = i > 0 ? lower[i - 1] : ' ';
+        if (!/[a-z0-9_-]/.test(prevChar)) {
+          matchedName = name;
+          break;
+        }
+      }
+    }
+
+    if (!matchedName) {
+      out += input[i];
+      i++;
+      continue;
+    }
+
+    const start = i;
+    let j = i + matchedName.length + 1;
+    let depth = 1;
+    while (j < input.length && depth > 0) {
+      const ch = input[j];
+      if (ch === '(') depth++;
+      else if (ch === ')') depth--;
+      j++;
+    }
+
+    if (depth === 0) {
+      const fullExpr = input.slice(start, j);
+      out += replacer(fullExpr);
+      i = j;
+    } else {
+      out += input[i];
+      i++;
+    }
+  }
+
+  return out;
+}
+
+function createCssColorNormalizer(): (cssText: string) => string {
+  const cache = new Map<string, string>();
+  const varCache = new Map<string, string>();
+  const canvas = document.createElement('canvas');
+  canvas.width = 1;
+  canvas.height = 1;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const rootStyle =
+    typeof document !== 'undefined' && document.documentElement
+      ? window.getComputedStyle(document.documentElement)
+      : null;
+
+  const getCssVar = (name: string): string => {
+    if (varCache.has(name)) return varCache.get(name) || '';
+    const val = rootStyle ? rootStyle.getPropertyValue(name).trim() : '';
+    varCache.set(name, val);
+    return val;
+  };
+
+  const resolveVarsInExpr = (expr: string, depth: number = 0): string => {
+    if (depth > 4 || !expr.includes('var(')) return expr;
+    return replaceCssFunction(expr, ['var'], (fullVar) => {
+      const inner = fullVar.slice(4, -1).trim();
+      let commaIdx = -1;
+      let parenDepth = 0;
+      for (let k = 0; k < inner.length; k++) {
+        if (inner[k] === '(') parenDepth++;
+        else if (inner[k] === ')') parenDepth--;
+        else if (inner[k] === ',' && parenDepth === 0) {
+          commaIdx = k;
+          break;
+        }
+      }
+      const varName = (commaIdx >= 0 ? inner.slice(0, commaIdx) : inner).trim();
+      const fallback = commaIdx >= 0 ? inner.slice(commaIdx + 1).trim() : '';
+      const resolved = getCssVar(varName) || fallback;
+      if (!resolved) return fullVar;
+      return resolveVarsInExpr(resolved, depth + 1);
+    });
+  };
+
+  const resolveColor = (expr: string): string => {
+    const expanded = resolveVarsInExpr(expr);
+    const cached = cache.get(expanded);
+    if (cached) return cached;
+    if (!ctx) return '#111111';
+    try {
+      const sentinel = 'rgba(1, 2, 3, 0)';
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = sentinel;
+      const sentinelCanonical = ctx.fillStyle;
+      ctx.fillStyle = expanded;
+      if (ctx.fillStyle === sentinelCanonical) {
+        return expr;
+      }
+      ctx.fillRect(0, 0, 1, 1);
+      const data = ctx.getImageData(0, 0, 1, 1).data;
+      const a = Number((data[3] / 255).toFixed(3));
+      const rgba =
+        a >= 1
+          ? `rgb(${data[0]}, ${data[1]}, ${data[2]})`
+          : `rgba(${data[0]}, ${data[1]}, ${data[2]}, ${a})`;
+      cache.set(expanded, rgba);
+      return rgba;
+    } catch {
+      return expr;
+    }
+  };
+
+  return (cssText: string): string => {
+    if (!cssText) return cssText;
+    const lower = cssText.toLowerCase();
+    if (!lower.includes('oklch(') && !lower.includes('oklab(') && !lower.includes('color-mix(')) {
+      return cssText;
+    }
+    return replaceCssFunction(cssText, ['color-mix', 'oklch', 'oklab'], (m) => resolveColor(m));
+  };
+}
+
+function normalizeClonedStylesForHtml2Canvas(clonedDoc: Document): void {
+  const normalizeCss = createCssColorNormalizer();
+  for (const styleEl of Array.from(clonedDoc.querySelectorAll('style'))) {
+    if (styleEl.textContent) {
+      styleEl.textContent = normalizeCss(styleEl.textContent);
+    }
+  }
+  for (const linkEl of Array.from(clonedDoc.querySelectorAll<HTMLLinkElement>('link[rel="stylesheet"]'))) {
+    try {
+      const sheet = linkEl.sheet;
+      if (!sheet) continue;
+      const rules = sheet.cssRules;
+      if (!rules || rules.length === 0) continue;
+      let combined = '';
+      let hasModernColor = false;
+      for (let i = 0; i < rules.length; i++) {
+        const ruleText = rules[i].cssText;
+        if (ruleText.includes('oklch(') || ruleText.includes('oklab(') || ruleText.includes('color-mix(')) {
+          hasModernColor = true;
+        }
+        combined += ruleText + '\n';
+      }
+      if (hasModernColor) {
+        const replacement = clonedDoc.createElement('style');
+        replacement.textContent = normalizeCss(combined);
+        linkEl.parentNode?.insertBefore(replacement, linkEl);
+        linkEl.disabled = true;
+        linkEl.remove();
+      }
+    } catch {
+      // skip cross-origin sheets
+    }
+  }
+  for (const el of Array.from(clonedDoc.querySelectorAll<HTMLElement>('[style]'))) {
+    const attr = el.getAttribute('style');
+    if (attr && (attr.includes('oklch(') || attr.includes('oklab(') || attr.includes('color-mix('))) {
+      el.setAttribute('style', normalizeCss(attr));
+    }
+  }
+}
+
+async function renderSheetFallback(sheet: HTMLElement): Promise<string> {
+  const fallbackOptions = {
+    quality: 0.95,
+    pixelRatio: 2,
+    cacheBust: false,
+    skipFonts: true,
+    fontEmbedCSS: ' ',
+    backgroundColor: sheet.style.backgroundColor || '#ffffff',
+    style: {
+      boxShadow: 'none',
+      borderRadius: '0px',
+      margin: '0px',
+      transform: 'none',
+      transition: 'none'
+    }
+  };
+
+  try {
+    return await toJpeg(sheet, fallbackOptions);
+  } catch {
+    return await toPng(sheet, fallbackOptions);
+  }
+}
+
+async function renderSheetToDataUrlFallback(sheet: HTMLElement): Promise<string> {
+  const targetWidth = sheet.offsetWidth || 794;
+  const targetHeight = Math.max(sheet.offsetHeight || 1123, sheet.scrollHeight || 1123);
+
+  const sandbox = document.createElement('div');
+  sandbox.style.position = 'fixed';
+  sandbox.style.top = '0';
+  sandbox.style.left = '0';
+  sandbox.style.width = `${targetWidth}px`;
+  sandbox.style.height = `${targetHeight}px`;
+  sandbox.style.zIndex = '-99999';
+  sandbox.style.pointerEvents = 'none';
+  sandbox.style.overflow = 'visible';
+  sandbox.style.background = sheet.style.backgroundColor || '#ffffff';
+
+  const clone = sheet.cloneNode(true) as HTMLElement;
+  clone.style.margin = '0';
+  clone.style.transform = 'none';
+  clone.style.transition = 'none';
+  clone.style.boxShadow = 'none';
+  clone.style.border = 'none';
+  clone.style.width = `${targetWidth}px`;
+  clone.style.height = `${targetHeight}px`;
+
+  sandbox.appendChild(clone);
+  document.body.appendChild(sandbox);
+
+  try {
+    const canvas = await html2canvas(clone, {
+      scale: 2.2,
+      useCORS: true,
+      allowTaint: true,
+      logging: false,
+      backgroundColor: sheet.style.backgroundColor || '#ffffff',
+      scrollX: 0,
+      scrollY: 0,
+      windowWidth: targetWidth,
+      windowHeight: targetHeight,
+      onclone: (clonedDoc) => {
+        normalizeClonedStylesForHtml2Canvas(clonedDoc);
+      },
+      ignoreElements: (element) => element.classList?.contains('no-print') || false
+    });
+    return canvas.toDataURL('image/jpeg', 0.9);
+  } catch {
+    return await renderSheetFallback(clone);
+  } finally {
+    if (sandbox.parentElement) {
+      sandbox.parentElement.removeChild(sandbox);
+    }
+  }
+}
+
+function dataUrlToUint8Array(dataUrl: string): Uint8Array {
+  const parts = dataUrl.split(',');
+  const base64 = parts.length > 1 ? parts[1] : parts[0];
+  const binaryString = atob(base64);
+  const len = binaryString.length;
+  const bytes = new Uint8Array(len);
+  for (let i = 0; i < len; i++) {
+    bytes[i] = binaryString.charCodeAt(i);
+  }
+  return bytes;
+}
+
+function normalizeMetadataAscii(raw: string): string {
+  return (raw || '')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2013\u2014\u2212]/g, '-')
+    .replace(/[^\x20-\x7E]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+// ============================================================================
+// Primary Export API: Pure Vector Direct PDF Compiler
+// ============================================================================
+
+/**
+ * Direct Native Vector PDF Creator & Downloader:
+ * Compiles each rendered `.textbook-page-sheet` directly into a genuine vector PDF
+ * using pdf-lib + @pdf-lib/fontkit with real embedded TrueType Google Fonts, crisp vector
+ * borders/backgrounds/tables, high-DPI SVG icons, and exact DOM-aligned word selection.
+ */
+export async function downloadDirectPdf(
+  chapterTitle?: string,
+  pageFormat: string = 'A4',
+  onProgress?: (progress: PdfExportProgress) => void
+): Promise<PdfExportResult> {
+  const container =
+    document.getElementById('staging-textbook-sheet') ||
+    document.getElementById('manual-textbook-sheet') ||
+    document.getElementById('ai-textbook-sheet') ||
+    document.getElementById('textbook-print-container') ||
+    document.body;
+
+  const sheets = Array.from(container.querySelectorAll<HTMLElement>('.textbook-page-sheet'));
+
+  if (sheets.length === 0) {
+    throw new Error('No textbook pages found to export. Please ensure chapter content is loaded.');
+  }
+
+  const totalPages = sheets.length;
+  const dims = FORMAT_DIMENSIONS_MM[pageFormat] || FORMAT_DIMENSIONS_MM['A4'];
+  const title = (chapterTitle || 'Textbook_Chapter').trim();
+
+  if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
+    try {
+      await document.fonts.ready;
+    } catch {
+      // proceed if fonts readiness rejects
+    }
+  }
+
+  const restoreHidden = temporarilyRevealHiddenSheetAncestors(sheets);
+  const printContainer = document.getElementById('textbook-print-container');
+  const prevTransform = printContainer ? printContainer.style.transform : '';
+  const prevTransition = printContainer ? printContainer.style.transition : '';
+  if (printContainer) {
+    printContainer.style.transition = 'none';
+    printContainer.style.transform = 'none';
+    void printContainer.offsetHeight;
+  }
+
+  await new Promise((resolve) => setTimeout(resolve, 60));
+
+  try {
+    const widthPt = (dims.width * 72) / 25.4;
+    const heightPt = (dims.height * 72) / 25.4;
+
+    const pdfDoc = await PDFDocument.create();
+    pdfDoc.registerFontkit(fontkit);
+
+    const fontManager = new VectorFontManager(pdfDoc);
+    const colorConv = new CssColorConverter();
+
+    pdfDoc.setTitle(normalizeMetadataAscii(title) || 'Textbook Chapter');
+    pdfDoc.setAuthor('Textbook Chapter Designer');
+    pdfDoc.setSubject('Publication-Grade Vector Textbook Chapter');
+    pdfDoc.setCreator('Textbook Vector PDF Engine');
+    pdfDoc.setProducer('pdf-lib + fontkit');
+    pdfDoc.setCreationDate(new Date());
+    pdfDoc.setModificationDate(new Date());
+
+    for (let i = 0; i < totalPages; i++) {
+      const sheet = sheets[i];
+
+      onProgress?.({
+        currentPage: i + 1,
+        totalPages,
+        status: 'rendering',
+        message: `Compiling vector page ${i + 1} of ${totalPages}...`
+      });
+
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      const sheetRect = sheet.getBoundingClientRect();
+      if (sheetRect.width < 10 || sheetRect.height < 10) {
+        throw new Error(`Sheet ${i + 1} has zero layout dimensions.`);
+      }
+
+      const page = pdfDoc.addPage([widthPt, heightPt]);
+
+      // Layer 1: Paper fill, backgrounds, rounded cards, borders, hairline dividers, table rules
+      drawVectorBoxesAndBorders(page, sheet, sheetRect, widthPt, heightPt, colorConv);
+
+      // Layer 2: Crisp inline SVGs (callouts, quote marks, diagrams)
+      await drawVectorTextOrSvgSafe(() =>
+        drawVectorSheetSvgs(pdfDoc, page, sheet, sheetRect, widthPt, heightPt)
+      );
+
+      // Layer 3: Visible pure vector TrueType typography anchored exactly to DOM word coordinates
+      await drawVectorTextLayer(pdfDoc, page, fontManager, sheet, sheetRect, widthPt, heightPt, colorConv);
+    }
+
+    onProgress?.({
+      currentPage: totalPages,
+      totalPages,
+      status: 'saving',
+      message: 'Finalizing vector PDF...'
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 30));
+
+    const pdfBytes = await pdfDoc.save();
+    const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+    const blobUrl = URL.createObjectURL(blob);
+    const filename = sanitizeFilename(title);
+
+    const isIOS =
+      typeof navigator !== 'undefined' &&
+      (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+        (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1));
+
+    // On iOS (Safari / Brave WebKit), PdfReadyModal offers native Share Sheet ("Save to Files") and View PDF cleanly
+    // without triggering background blob navigation quirks.
+    if (!isIOS) {
+      const link = document.createElement('a');
+      link.href = blobUrl;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+
+    onProgress?.({
+      currentPage: totalPages,
+      totalPages,
+      status: 'done',
+      message: 'Vector PDF downloaded!'
+    });
+
+    return {
+      blob,
+      blobUrl,
+      filename,
+      totalPages
+    };
+  } catch (vectorErr) {
+    console.warn('Vector PDF compiler encountered unexpected issue, engaging raster fallback...', vectorErr);
+    try {
+      const pdf = new jsPDF({
+        orientation: 'portrait',
+        unit: 'mm',
+        format: [dims.width, dims.height],
+        compress: true
+      });
+
+      for (let i = 0; i < totalPages; i++) {
+        const sheet = sheets[i];
+        onProgress?.({
+          currentPage: i + 1,
+          totalPages,
+          status: 'rendering',
+          message: `Rendering page ${i + 1} of ${totalPages}...`
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const imgData = await renderSheetToDataUrlFallback(sheet);
+        const format = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+
+        if (i > 0) {
+          pdf.addPage([dims.width, dims.height], 'portrait');
+        }
+        pdf.addImage(imgData, format, 0, 0, dims.width, dims.height, undefined, 'SLOW');
+      }
+
+      onProgress?.({
+        currentPage: totalPages,
+        totalPages,
+        status: 'saving',
+        message: 'Packaging PDF...'
+      });
+
+      const filename = sanitizeFilename(title);
+      const blob = pdf.output('blob');
+      const blobUrl = URL.createObjectURL(blob);
+      pdf.save(filename);
+
+      onProgress?.({
+        currentPage: totalPages,
+        totalPages,
+        status: 'done',
+        message: 'PDF downloaded!'
+      });
+
+      return { blob, blobUrl, filename, totalPages };
+    } catch (fallbackErr: any) {
+      onProgress?.({
+        currentPage: 0,
+        totalPages,
+        status: 'error',
+        errorMessage: fallbackErr?.message || 'Failed to generate PDF'
+      });
+      throw fallbackErr;
+    }
+  } finally {
+    if (printContainer) {
+      printContainer.style.transition = prevTransition;
+      printContainer.style.transform = prevTransform;
+    }
+    restoreHidden();
+  }
+}
+
+async function drawVectorTextOrSvgSafe(fn: () => Promise<void>): Promise<void> {
+  try {
+    await fn();
+  } catch {
+    // Non-fatal decorative layer guard
+  }
+}
+
+/**
+ * Browser Print / Save as Vector PDF dialog trigger.
+ */
+export function exportVectorPdf(chapterTitle?: string): void {
+  const title = (chapterTitle || 'Textbook_Chapter').trim();
+  const originalTitle = document.title;
+  document.title = title;
+
+  try {
+    window.focus();
+    window.print();
+  } catch (err) {
+    console.warn('Direct print failed, falling back to direct PDF export:', err);
+    downloadDirectPdf(title).catch(console.error);
+  } finally {
+    setTimeout(() => {
+      document.title = originalTitle;
+    }, 2000);
+  }
+}
+
+function collectDocumentStyleTags(): string {
+  if (typeof document === 'undefined') return '';
+  const tags: string[] = [];
+  const headNodes = document.head.querySelectorAll('link[rel="stylesheet"], style');
+  headNodes.forEach((node) => {
+    if (node.tagName === 'LINK') {
+      const href = (node as HTMLLinkElement).href;
+      if (href) {
+        tags.push(`<link rel="stylesheet" href="${href.replace(/"/g, '&quot;')}">`);
+      }
+    } else if (node.tagName === 'STYLE') {
+      const cssText = node.textContent || '';
+      if (cssText.trim()) {
+        tags.push(`<style>${cssText}</style>`);
+      }
+    }
+  });
+  return tags.join('\n  ');
+}
+
+/**
+ * Generates clean HTML formatted for browser print/vector PDF preview.
+ */
+function generatePrintDocumentHtml(
+  title: string,
+  dims: { width: number; height: number },
+  sheetsHtml: string,
+  includePreviewHeader: boolean = false
+): string {
+  const safeTitle = title.replace(/[<>&"]/g, (ch) =>
+    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;'
+  );
+  const compiledStyles = collectDocumentStyleTags();
+
+  const headerHtml = includePreviewHeader
+    ? `<div class="no-print" style="position: sticky; top: 0; left: 0; width: 100%; background: #1c1c1a; color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; z-index: 9999; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.2);">
+    <div>
+      <span style="font-weight: 600; color: #f4f4f5;">Vector Print Preview</span>
+      <span style="color: #a1a1aa; margin-left: 8px;">— Choose <strong>Save as PDF</strong> in print options</span>
+    </div>
+    <div style="display: flex; gap: 8px; align-items: center;">
+      <button onclick="window.print()" style="background: #2563eb; color: #fff; border: none; padding: 7px 16px; border-radius: 6px; font-weight: 600; font-size: 13px; cursor: pointer;">
+        Print / Save PDF
+      </button>
+      <button onclick="window.close()" style="background: transparent; color: #d4d4f8; border: 1px solid #3f3f46; padding: 6px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;">
+        Close
+      </button>
+    </div>
+  </div>`
+    : '';
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>${safeTitle}</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  ${compiledStyles}
+  <style>
+    @page {
+      size: ${dims.width}mm ${dims.height}mm portrait;
+      margin: 0;
+    }
+    *, *::before, *::after {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact !important;
+      print-color-adjust: exact !important;
+    }
+    html, body {
+      margin: 0;
+      padding: 0;
+      min-height: 0;
+      background: #ffffff;
+      font-family: 'Newsreader', serif;
+      -webkit-font-smoothing: antialiased;
+      -webkit-text-size-adjust: none !important;
+      text-size-adjust: none !important;
+    }
+    @media screen {
+      body {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        background: #f5f5f0;
+        padding-bottom: 40px;
+        overflow-x: auto;
+      }
+      .textbook-page-sheet {
+        margin: 20px auto !important;
+        box-shadow: 0 4px 14px rgba(0,0,0,0.12) !important;
+        width: ${dims.width}mm !important;
+        min-width: ${dims.width}mm !important;
+        min-height: ${dims.height}mm !important;
+      }
+    }
+    .textbook-page-sheet {
+      width: ${dims.width}mm !important;
+      max-width: ${dims.width}mm !important;
+      height: ${dims.height}mm !important;
+      max-height: ${dims.height}mm !important;
+      min-height: ${dims.height}mm !important;
+      padding: 48px 56px 48px 56px !important;
+      background: #ffffff !important;
+      box-sizing: border-box !important;
+      margin: 0 auto !important;
+      border: none !important;
+      box-shadow: none !important;
+      page-break-inside: avoid !important;
+      break-inside: avoid !important;
+      overflow: hidden !important;
+      display: flex !important;
+      flex-direction: column !important;
+      justify-content: space-between !important;
+      page-break-after: always !important;
+      break-after: page !important;
+      -webkit-text-size-adjust: none !important;
+      text-size-adjust: none !important;
+    }
+    .textbook-page-sheet:last-child {
+      page-break-after: auto !important;
+      break-after: auto !important;
+    }
+    @media print {
+      html, body {
+        background: #ffffff !important;
+        margin: 0 !important;
+        padding: 0 !important;
+        width: 100% !important;
+        height: auto !important;
+        min-height: 0 !important;
+        overflow: visible !important;
+        -webkit-text-size-adjust: none !important;
+        text-size-adjust: none !important;
+      }
+      .no-print {
+        display: none !important;
+      }
+      .textbook-page-sheet {
+        margin: 0 auto !important;
+        box-shadow: none !important;
+        border: none !important;
+        width: ${dims.width}mm !important;
+        max-width: ${dims.width}mm !important;
+        height: ${dims.height}mm !important;
+        max-height: ${dims.height}mm !important;
+        min-height: ${dims.height}mm !important;
+        padding: 48px 56px 48px 56px !important;
+        box-sizing: border-box !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+        overflow: hidden !important;
+        display: flex !important;
+        flex-direction: column !important;
+        justify-content: space-between !important;
+        page-break-after: always !important;
+        break-after: page !important;
+        -webkit-text-size-adjust: none !important;
+        text-size-adjust: none !important;
+      }
+      .textbook-page-sheet:last-child {
+        page-break-after: auto !important;
+        break-after: auto !important;
+      }
+      .textbook-page-sheet aside {
+        display: block !important;
+        page-break-inside: avoid !important;
+        break-inside: avoid !important;
+        -webkit-print-color-adjust: exact !important;
+        print-color-adjust: exact !important;
+      }
+    }
+  </style>
+  <script>
+    (function() {
+      var triggered = false;
+      function triggerPrint() {
+        if (triggered) return;
+        triggered = true;
+        setTimeout(function() {
+          try {
+            window.focus();
+            window.print();
+          } catch (e) {}
+        }, 220);
+      }
+      function waitFontsAndPrint() {
+        if (document.fonts && document.fonts.ready) {
+          document.fonts.ready.then(triggerPrint, triggerPrint);
+        } else {
+          triggerPrint();
+        }
+      }
+      if (document.readyState === 'complete') {
+        waitFontsAndPrint();
+      } else {
+        window.addEventListener('load', waitFontsAndPrint, { once: true });
+        setTimeout(waitFontsAndPrint, 1200);
+      }
+    })();
+  </script>
+</head>
+<body style="margin: 0; padding: 0;">${headerHtml}${sheetsHtml}</body>
+</html>`;
+}
+
+/**
+ * Opens a dedicated standalone printable window with selectable vector text.
+ */
+export function openPrintableVectorWindow(chapterTitle?: string, pageFormat: string = 'A4'): void {
+  const container =
+    document.getElementById('staging-textbook-sheet') ||
+    document.getElementById('manual-textbook-sheet') ||
+    document.getElementById('ai-textbook-sheet') ||
+    document.getElementById('textbook-print-container') ||
+    document.querySelector<HTMLElement>('.textbook-page-sheet');
+
+  const title = (chapterTitle || 'Textbook Chapter').trim();
+  const dims = FORMAT_DIMENSIONS_MM[pageFormat] || FORMAT_DIMENSIONS_MM['A4'];
+
+  if (!container) {
+    try {
+      window.focus();
+      window.print();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  let printWindow: Window | null = null;
+  try {
+    printWindow = window.open('', '_blank', 'width=960,height=1100');
+  } catch {
+    printWindow = null;
+  }
+
+  if (!printWindow) {
+    try {
+      window.focus();
+      window.print();
+    } catch {
+      // ignore
+    }
+    return;
+  }
+
+  const sheets = container.querySelectorAll('.textbook-page-sheet');
+  const sheetsHtml =
+    sheets.length > 0
+      ? Array.from(sheets)
+          .map((s) => {
+            const clone = s.cloneNode(true) as HTMLElement;
+            clone.style.margin = '0 auto';
+            clone.style.boxShadow = 'none';
+            clone.style.border = 'none';
+            clone.style.boxSizing = 'border-box';
+            return clone.outerHTML;
+          })
+          .join('')
+      : container.outerHTML;
+
+  const htmlContent = generatePrintDocumentHtml(title, dims, sheetsHtml, true);
+
+  printWindow.document.open();
+  printWindow.document.write(htmlContent);
+  printWindow.document.close();
+}
