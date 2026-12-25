@@ -1,0 +1,206 @@
+import { BlockType, PasteHint } from '../types';
+
+interface MammothLike {
+  convertToHtml: (input: { arrayBuffer: ArrayBuffer }) => Promise<{ value: string }>;
+}
+
+export interface RichImportResult {
+  /** Plain, human-readable text for the editor textarea. */
+  plainText: string;
+  /** Hidden formatting hints the structure analyzer applies without changing editor text. */
+  hints: PasteHint[];
+}
+
+function collapseWhitespace(text: string): string {
+  return (text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function collectListLines(listEl: Element, depth: number, out: string[]): void {
+  const ordered = listEl.tagName.toLowerCase() === 'ol';
+  const items = Array.from(listEl.children).filter((el) => el.tagName.toLowerCase() === 'li');
+  let n = 0;
+  for (const li of items) {
+    n++;
+    const clone = li.cloneNode(true) as Element;
+    clone.querySelectorAll('ul, ol').forEach((nested) => nested.remove());
+    const text = collapseWhitespace(clone.textContent || '');
+    const indent = '  '.repeat(Math.min(depth, 2));
+    if (text) out.push(`${indent}${ordered ? `${n}.` : '-'} ${text}`);
+    for (const child of Array.from(li.children)) {
+      const tag = child.tagName.toLowerCase();
+      if (tag === 'ul' || tag === 'ol') collectListLines(child, depth + 1, out);
+    }
+  }
+}
+
+function tableToMarkdown(tableEl: Element): string {
+  const rows = Array.from(tableEl.querySelectorAll('tr'))
+    .map((tr) =>
+      Array.from(tr.children)
+        .filter((cell) => /^(td|th)$/i.test(cell.tagName))
+        .map((cell) => collapseWhitespace(cell.textContent || '').replace(/\|/g, '/'))
+    )
+    .filter((row) => row.length > 0 && row.some((cell) => cell.length > 0));
+  if (rows.length === 0) return '';
+  const width = Math.max(...rows.map((row) => row.length));
+  const normalize = (row: string[]) => {
+    const padded = [...row];
+    while (padded.length < width) padded.push('');
+    return `| ${padded.join(' | ')} |`;
+  };
+  const lines = [
+    normalize(rows[0]),
+    `| ${Array.from({ length: width }, () => '---').join(' | ')} |`,
+    ...rows.slice(1).map(normalize)
+  ];
+  return lines.join('\n');
+}
+
+function collectQuoteTexts(el: Element): string[] {
+  const blocks = Array.from(el.querySelectorAll('p, li'));
+  if (blocks.length === 0) {
+    const text = collapseWhitespace(el.textContent || '');
+    return text ? [text] : [];
+  }
+  return blocks.map((b) => collapseWhitespace(b.textContent || '')).filter(Boolean);
+}
+
+/**
+ * Converts pasted/imported rich HTML into plain, readable text plus paste hints.
+ * Lists and tables keep their plain markers so the editor text remains readable;
+ * headings and quotes stay plain in the editor and are only marked at parse time.
+ */
+export function htmlToPlainTextAndHints(html: string): RichImportResult {
+  const source = (html || '').trim();
+  if (!source) return { plainText: '', hints: [] };
+
+  if (typeof DOMParser === 'undefined') {
+    const fallback = collapseWhitespace(source.replace(/<[^>]+>/g, ' '));
+    return { plainText: fallback, hints: [] };
+  }
+
+  const doc = new DOMParser().parseFromString(source, 'text/html');
+  const out: string[] = [];
+  const hints: PasteHint[] = [];
+
+  const pushBlock = (text: string) => {
+    if (text) out.push(text);
+  };
+
+  const addHeading = (text: string, tag: string) => {
+    if (!text) return;
+    const blockType: BlockType = tag === 'h1' || tag === 'h2' ? 'heading-2' : 'heading-3';
+    const marker = blockType === 'heading-2' ? '##' : '###';
+    hints.push({
+      plainText: text,
+      formattedText: `${marker} ${text}`,
+      blockType
+    });
+    pushBlock(text);
+  };
+
+  const processElement = (el: Element): void => {
+    const tag = el.tagName.toLowerCase();
+
+    if (/^h[1-6]$/.test(tag)) {
+      addHeading(collapseWhitespace(el.textContent || ''), tag);
+      return;
+    }
+
+    if (tag === 'p') {
+      const text = collapseWhitespace(el.textContent || '');
+      pushBlock(text);
+      return;
+    }
+
+    if (tag === 'ul' || tag === 'ol') {
+      const lines: string[] = [];
+      collectListLines(el, 0, lines);
+      pushBlock(lines.join('\n'));
+      return;
+    }
+
+    if (tag === 'blockquote') {
+      for (const text of collectQuoteTexts(el)) {
+        hints.push({ plainText: text, formattedText: `> ${text}`, blockType: 'quote' });
+        pushBlock(text);
+      }
+      return;
+    }
+
+    if (tag === 'table') {
+      pushBlock(tableToMarkdown(el));
+      return;
+    }
+
+    if (tag === 'pre') {
+      const code = (el.textContent || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+      if (code) pushBlock(`\`\`\`\n${code}\n\`\`\``);
+      return;
+    }
+
+    if (tag === 'hr' || tag === 'br' || tag === 'img' || tag === 'script' || tag === 'style') {
+      return;
+    }
+
+    if (
+      tag === 'div' ||
+      tag === 'section' ||
+      tag === 'article' ||
+      tag === 'main' ||
+      tag === 'header' ||
+      tag === 'footer' ||
+      tag === 'aside' ||
+      tag === 'body' ||
+      tag === 'figure' ||
+      tag === 'figcaption' ||
+      tag === 'dl' ||
+      tag === 'center'
+    ) {
+      processContainer(el);
+      return;
+    }
+
+    if (tag === 'li') {
+      pushBlock(`- ${collapseWhitespace(el.textContent || '')}`);
+      return;
+    }
+
+    // Inline elements sitting directly at block level (span, strong, a, ...)
+    const text = collapseWhitespace(el.textContent || '');
+    pushBlock(text);
+  };
+
+  const processContainer = (parent: Element): void => {
+    for (const node of Array.from(parent.childNodes)) {
+      if (node.nodeType === 3) {
+        const text = collapseWhitespace(node.textContent || '');
+        pushBlock(text);
+      } else if (node.nodeType === 1) {
+        processElement(node as Element);
+      }
+    }
+  };
+
+  processContainer(doc.body);
+
+  const plainText = out
+    .join('\n\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+
+  return { plainText, hints };
+}
+
+/**
+ * Reads a Word .docx file entirely in the browser (mammoth.js), then converts
+ * the resulting HTML into plain editor text plus structure hints.
+ */
+export async function convertDocxFileToRichText(file: File): Promise<RichImportResult> {
+  const arrayBuffer = await file.arrayBuffer();
+  // Load mammoth on demand so the main app bundle stays lean until a DOCX is imported.
+  const mod = (await import('mammoth')) as unknown as MammothLike & { default?: MammothLike };
+  const mammoth = mod.default ?? mod;
+  const result = await mammoth.convertToHtml({ arrayBuffer });
+  return htmlToPlainTextAndHints(result.value || '');
+}
