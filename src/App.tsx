@@ -1,167 +1,693 @@
-import React, { useState, useMemo, useEffect } from 'react';
-import { Edit3, BookOpen, Download, Loader2, SlidersHorizontal } from 'lucide-react';
-import { TextbookConfig, ChapterMetadata, BlockOverrideMap, BlockTypeChoice, PasteHint } from './types';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { BookOpen, ListTree, Plus, SlidersHorizontal, X } from 'lucide-react';
+import {
+  BlockTypeChoice,
+  ChapterMetadata,
+  ParsedBlock,
+  PasteHint,
+  TextbookConfig
+} from './types';
 import { SAMPLE_CHAPTERS } from './utils/sampleChapters';
 import { parseTextbookChapter } from './utils/textbookParser';
-import { analyzeStructure, countDetectionsByLabel } from './utils/structureAnalyzer';
-import { applyBlockOverrides } from './utils/blockKeys';
+import { analyzeStructure } from './utils/structureAnalyzer';
+import { applyBlockOverrides, applyBlockTypeChoice } from './utils/blockKeys';
+import { applyBlockEdits, mergeBlockEdit } from './utils/blockEdits';
+import { buildBoxMenu, resolveCalloutConfig } from './utils/calloutRules';
 import { resolveDocumentStyle } from './utils/styleTokens';
 import { convertDocxFileToRichText } from './utils/richTextImport';
 import { getPageDimensionsMm } from './utils/pageSizes';
-import { downloadDirectPdf, openPrintableVectorWindow, PdfExportProgress, PdfExportResult } from './utils/pdfExport';
-import { Navbar } from './components/Navbar';
-import { ChapterEditor } from './components/ChapterEditor';
-import { TextbookPreview } from './components/TextbookPreview';
-import { StyleDrawerModal } from './components/StyleDrawerModal';
+import { buildOutline, type OutlineEntry } from './utils/outline';
+import {
+  downloadDirectPdf,
+  type PdfExportProgress,
+  type PdfExportResult
+} from './utils/pdfExport';
+import {
+  createDefaultConfig,
+  createEmptyDoc,
+  loadSavedChapter,
+  saveChapter,
+  type ChapterDocState
+} from './utils/chapterStorage';
+import { useHistory } from './hooks/useHistory';
+import { useMediaQuery } from './hooks/useMediaQuery';
+import { TopBar, type ExportProgressInfo } from './components/TopBar';
+import { OutlinePanel } from './components/OutlinePanel';
+import { WorkspaceCanvas } from './components/WorkspaceCanvas';
+import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
-import { TextbookRenderer } from './components/TextbookRenderer';
+import { TextbookRenderer, type RendererEditingHooks } from './components/TextbookRenderer';
+
+/** Theme + font each example chapter opens with. */
+const SAMPLE_THEMES: Record<string, Partial<TextbookConfig>> = {
+  'hernia-scrotal': { theme: 'editorial-aesthetic', columnLayout: 'single-column', fontFamily: 'newsreader' },
+  pediatrics: { theme: 'medical-clinical', columnLayout: 'single-column', fontFamily: 'baskerville' },
+  neuroscience: { theme: 'oxford-classic', columnLayout: 'single-column', fontFamily: 'garamond' },
+  history: { theme: 'editorial-aesthetic', columnLayout: 'single-column', fontFamily: 'newsreader' },
+  economics: { theme: 'cambridge-crimson', columnLayout: 'single-column', fontFamily: 'crimson' }
+};
+
+function isTypingTarget(el: Element | null): boolean {
+  if (!el) return false;
+  const html = el as HTMLElement;
+  if (html.isContentEditable) return true;
+  const editable = html.closest(
+    'input, textarea, select, [contenteditable="true"], [contenteditable="plaintext-only"], [contenteditable=""]'
+  );
+  if (!editable) return false;
+  if (editable instanceof HTMLInputElement) {
+    const type = (editable.type || 'text').toLowerCase();
+    return !['checkbox', 'radio', 'color', 'range', 'button', 'submit', 'file'].includes(type);
+  }
+  return true;
+}
+
+/** A synthetic "Add block" row counts as empty (and is dropped on commit) when it holds no words. */
+function isEmptyExtraBlock(block: ParsedBlock): boolean {
+  if (block.type === 'list-unordered' || block.type === 'list-ordered') {
+    const items = block.nestedListItems ? block.nestedListItems.map((i) => i.text || '') : block.items || [];
+    return items.every((item) => !item.trim());
+  }
+  if (block.type === 'table') {
+    const rows = block.tableData?.rows || [];
+    if (rows.length === 0) return true;
+    return rows.every((row) => row.every((cell) => !String(cell || '').trim()));
+  }
+  if (block.type === 'question-mcq' || block.type === 'question-open' || block.type === 'question-matching') {
+    return !(block.questionText || '').trim() && !(block.rawText || '').trim();
+  }
+  if (block.type === 'stat-callout') {
+    return !(block.statValue || '').trim() && !(block.statLabel || '').trim();
+  }
+  return !(block.rawText || '').trim();
+}
+
+function isSameValue(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  try {
+    return JSON.stringify(a) === JSON.stringify(b);
+  } catch {
+    return false;
+  }
+}
+
+const ZOOM_MIN = 40;
+const ZOOM_MAX = 200;
 
 export default function App() {
-  const [rawText, setRawText] = useState<string>(SAMPLE_CHAPTERS[0].text);
-  const [viewMode, setViewMode] = useState<'write' | 'split' | 'read'>(() => {
-    if (typeof window !== 'undefined' && window.innerWidth < 768) {
-      return 'write';
-    }
-    return 'split';
-  });
-  const [autoDetect, setAutoDetect] = useState(true);
-  const [manualMetadata, setManualMetadata] = useState<Partial<ChapterMetadata>>({});
-  const [blockOverrides, setBlockOverrides] = useState<BlockOverrideMap>({});
-  const [pasteHints, setPasteHints] = useState<PasteHint[]>([]);
-  const [isImportingDocx, setIsImportingDocx] = useState(false);
+  /* ------------------------------------------------------------------ */
+  /* Saved state: working document (undoable) + design config            */
+  /* ------------------------------------------------------------------ */
 
-  const [isStylesModalOpen, setIsStylesModalOpen] = useState(false);
-  const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
+  const [boot] = useState(() => loadSavedChapter());
+  const history = useHistory<ChapterDocState>(boot?.doc ?? createEmptyDoc());
+  const doc = history.present;
+  const { update, undo, redo, canUndo, canRedo } = history;
 
-  const [config, setConfig] = useState<TextbookConfig>({
-    theme: 'oxford-classic',
-    pageFormat: 'A4',
-    pageOrientation: 'portrait',
-    columnLayout: 'single-column',
-    fontFamily: 'garamond',
-    fontSize: 'base',
-    enableDropCap: true,
-    enableRunningHeader: true,
-    enableRunningFooter: true,
-    enableSectionNumbers: true,
-    textAlignment: 'justify',
-    showDecorators: true
-  });
+  const [config, setConfig] = useState<TextbookConfig>(() => boot?.config ?? createDefaultConfig());
 
+  const isDesktop = useMediaQuery('(min-width: 1024px)');
+  const isPhone = !isDesktop;
+
+  /* ------------------------------------------------------------------ */
+  /* Transient UI state                                                  */
+  /* ------------------------------------------------------------------ */
+
+  const [selectedBlockId, setSelectedBlockId] = useState<string | null>(null);
+  const [editingBlockId, setEditingBlockId] = useState<string | null>(null);
+  const [editingMeta, setEditingMeta] = useState<'chapterTitle' | 'chapterNumber' | 'chapterSubtitle' | null>(null);
+  const [designTab, setDesignTab] = useState<DesignTab>('theme');
+  const [outlineVisible, setOutlineVisible] = useState(true);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const [emptyTyping, setEmptyTyping] = useState(false);
+  const [resetKey, setResetKey] = useState(0);
+
+  const [fitMode, setFitMode] = useState(true);
+  const [manualZoom, setManualZoom] = useState(100);
+  const [fitZoom, setFitZoom] = useState(78);
+  const [previewPageCount, setPreviewPageCount] = useState(1);
+  const [stagingPageCount, setStagingPageCount] = useState(1);
+
+  const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState<{ current: number; total: number; message?: string } | null>(null);
-  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<ExportProgressInfo | null>(null);
+  const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  // Auto-switch away from 'split' if resized to mobile
-  useEffect(() => {
-    const handleResize = () => {
-      if (window.innerWidth < 768 && viewMode === 'split') {
-        setViewMode('write');
-      }
-    };
-    window.addEventListener('resize', handleResize);
-    return () => window.removeEventListener('resize', handleResize);
-  }, [viewMode]);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
 
-  // Local deterministic structure pass: never rewrites wording, only marks boundaries.
+  /* ------------------------------------------------------------------ */
+  /* Parse pipeline: raw text → analysis → blocks → overrides → edits    */
+  /* ------------------------------------------------------------------ */
+
+  const calloutConfig = useMemo(() => resolveCalloutConfig(config.boxes), [config.boxes]);
+
   const analysis = useMemo(
-    () => analyzeStructure({ rawText, autoDetect, pasteHints }),
-    [rawText, autoDetect, pasteHints]
+    () =>
+      analyzeStructure({
+        rawText: doc.rawText,
+        autoDetect: doc.autoDetect,
+        pasteHints: doc.pasteHints,
+        callouts: calloutConfig
+      }),
+    [doc.rawText, doc.autoDetect, doc.pasteHints, calloutConfig]
   );
 
-  // Parse raw text into structured textbook blocks
-  const parseResult = useMemo(() => {
-    return parseTextbookChapter(analysis.markedText);
-  }, [analysis.markedText]);
-
-  const blocks = useMemo(
-    () => applyBlockOverrides(parseResult.blocks, blockOverrides),
-    [parseResult.blocks, blockOverrides]
+  const parseResult = useMemo(
+    () => parseTextbookChapter(analysis.markedText, { callouts: calloutConfig }),
+    [analysis.markedText, calloutConfig]
   );
 
-  const activeMetadata: ChapterMetadata = useMemo(() => {
-    return {
-      chapterNumber: manualMetadata.chapterNumber ?? parseResult.metadata.chapterNumber,
-      chapterTitle: manualMetadata.chapterTitle ?? parseResult.metadata.chapterTitle,
-      chapterSubtitle: manualMetadata.chapterSubtitle ?? parseResult.metadata.chapterSubtitle
-    };
-  }, [manualMetadata, parseResult.metadata]);
+  const blocks = useMemo(() => {
+    const overridden = applyBlockOverrides(parseResult.blocks, doc.blockOverrides, calloutConfig);
+    const edited = applyBlockEdits(overridden, doc.blockEdits);
+    const extras = doc.extraBlocks.map((block) => {
+      const patch = doc.blockEdits[block.id];
+      return patch ? { ...block, ...patch } : block;
+    });
+    return extras.length > 0 ? [...edited, ...extras] : edited;
+  }, [parseResult.blocks, doc.blockOverrides, doc.blockEdits, doc.extraBlocks, calloutConfig]);
+
+  const activeMetadata: ChapterMetadata = useMemo(
+    () => ({
+      chapterNumber: doc.manualMetadata.chapterNumber ?? parseResult.metadata.chapterNumber,
+      chapterTitle: doc.manualMetadata.chapterTitle ?? parseResult.metadata.chapterTitle,
+      chapterSubtitle: doc.manualMetadata.chapterSubtitle ?? parseResult.metadata.chapterSubtitle
+    }),
+    [doc.manualMetadata, parseResult.metadata]
+  );
 
   const docStyle = useMemo(() => resolveDocumentStyle(config), [config]);
-  const structureCounts = useMemo(
-    () => countDetectionsByLabel(analysis.detections),
-    [analysis.detections]
+  const boxMenu = useMemo(() => buildBoxMenu(config.boxes), [config.boxes]);
+  const outline = useMemo(
+    () => buildOutline(activeMetadata.chapterTitle, blocks),
+    [activeMetadata.chapterTitle, blocks]
   );
 
-  const handleChangeMetadata = (patch: Partial<ChapterMetadata>) => {
-    setManualMetadata((prev) => ({ ...prev, ...patch }));
+  const isEmptyDoc = !doc.rawText.trim() && doc.extraBlocks.length === 0;
+  const selectedBlock = useMemo(
+    () => (selectedBlockId ? blocks.find((b) => b.id === selectedBlockId) || null : null),
+    [blocks, selectedBlockId]
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Refs mirrored each render for event handlers                        */
+  /* ------------------------------------------------------------------ */
+
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const configRef = useRef(config);
+  configRef.current = config;
+  const blocksRef = useRef(blocks);
+  blocksRef.current = blocks;
+  const editingBlockIdRef = useRef(editingBlockId);
+  editingBlockIdRef.current = editingBlockId;
+  const calloutConfigRef = useRef(calloutConfig);
+  calloutConfigRef.current = calloutConfig;
+
+  /* ------------------------------------------------------------------ */
+  /* Notices                                                             */
+  /* ------------------------------------------------------------------ */
+
+  const showNotice = useCallback((message: string) => {
+    setNotice(message);
+    if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setNotice(null);
+      noticeTimerRef.current = null;
+    }, 4200);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (noticeTimerRef.current !== null) window.clearTimeout(noticeTimerRef.current);
+    },
+    []
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Auto-save (debounced) + flush on page hide / unmount                */
+  /* ------------------------------------------------------------------ */
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      saveChapter(doc, config);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [doc, config]);
+
+  useEffect(() => {
+    const flush = () => saveChapter(docRef.current, configRef.current);
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') flush();
+    };
+    window.addEventListener('pagehide', flush);
+    window.addEventListener('beforeunload', flush);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('beforeunload', flush);
+      document.removeEventListener('visibilitychange', onVisibility);
+      flush();
+    };
+  }, []);
+
+  // A reload or tab restore with storage events from another tab is out of scope: this tool is single-tab.
+
+  /* ------------------------------------------------------------------ */
+  /* Editing                                                             */
+  /* ------------------------------------------------------------------ */
+
+  const closeEditors = () => {
+    setEditingBlockId(null);
+    setEditingMeta(null);
+  };
+
+  const commitBlockEdit = (id: string, patch: Partial<ParsedBlock>) => {
+    setEditingBlockId((prev) => (prev === id ? null : prev));
+
+    const currentDoc = docRef.current;
+    const extra = currentDoc.extraBlocks.find((b) => b.id === id);
+    if (extra) {
+      const merged: ParsedBlock = { ...extra, ...patch };
+      if (isEmptyExtraBlock(merged)) {
+        // The synthetic block was left blank: drop it again.
+        setSelectedBlockId((prev) => (prev === id ? null : prev));
+        update((prev) => {
+          if (!prev.extraBlocks.some((b) => b.id === id)) return prev;
+          return { ...prev, extraBlocks: prev.extraBlocks.filter((b) => b.id !== id) };
+        }, true);
+        return;
+      }
+      const changed = (Object.keys(patch) as Array<keyof ParsedBlock>).some(
+        (key) => !isSameValue(extra[key], merged[key])
+      );
+      if (!changed) return;
+      update(
+        (prev) => ({
+          ...prev,
+          extraBlocks: prev.extraBlocks.map((b) =>
+            b.id === id ? { ...b, ...merged, keepEmpty: false } : b
+          )
+        }),
+        true
+      );
+      return;
+    }
+
+    const current = blocksRef.current.find((b) => b.id === id);
+    const changes: Partial<ParsedBlock> = {};
+    (Object.keys(patch) as Array<keyof ParsedBlock>).forEach((key) => {
+      const nextValue = patch[key];
+      if (nextValue === undefined) return;
+      const curValue = current ? current[key] : undefined;
+      if (curValue === undefined && nextValue === '') return;
+      if (isSameValue(curValue, nextValue)) return;
+      (changes as Record<string, unknown>)[key] = nextValue;
+    });
+    if (Object.keys(changes).length === 0) return;
+    update((prev) => ({ ...prev, blockEdits: mergeBlockEdit(prev.blockEdits, id, changes) }), true);
+  };
+
+  /**
+   * Closes the open editor without committing (Cancel, Esc, or click-away on a
+   * single-field editor). Runs its emptiness check inside the state updater so
+   * it sees any edit that was committed earlier in the same event.
+   */
+  const handleEndEditBlock = () => {
+    const id = editingBlockIdRef.current;
+    setEditingBlockId(null);
+    if (!id) return;
+    update((prev) => {
+      const extra = prev.extraBlocks.find((b) => b.id === id);
+      if (!extra || !isEmptyExtraBlock(extra)) return prev;
+      return { ...prev, extraBlocks: prev.extraBlocks.filter((b) => b.id !== id) };
+    }, true);
+    window.setTimeout(() => {
+      if (!docRef.current.extraBlocks.some((b) => b.id === id)) {
+        setSelectedBlockId((prev) => (prev === id ? null : prev));
+      }
+    }, 0);
   };
 
   const handleBlockTypeChoice = (overrideKey: string, choice: BlockTypeChoice) => {
-    setBlockOverrides((prev) => ({ ...prev, [overrideKey]: choice }));
+    if (overrideKey.startsWith('extra:')) {
+      const id = overrideKey.slice('extra:'.length);
+      update((prev) => {
+        const existing = prev.extraBlocks.find((b) => b.id === id);
+        if (existing) {
+          const next = applyBlockTypeChoice(existing, choice, calloutConfigRef.current);
+          return {
+            ...prev,
+            extraBlocks: prev.extraBlocks.map((b) =>
+              b.id === id ? { ...next, overrideKey, keepEmpty: true } : b
+            )
+          };
+        }
+        // A blank synthetic block is removed when its editor commits on blur,
+        // just before this type choice arrives: bring it back with the new type.
+        const fresh = applyBlockTypeChoice(
+          { id, overrideKey, keepEmpty: true, type: 'paragraph', rawText: '' },
+          choice,
+          calloutConfigRef.current
+        );
+        return { ...prev, extraBlocks: [...prev.extraBlocks, { ...fresh, keepEmpty: true }] };
+      }, true);
+      setSelectedBlockId(id);
+      setEditingBlockId(id);
+      setEditingMeta(null);
+      return;
+    }
+    update(
+      (prev) => ({ ...prev, blockOverrides: { ...prev.blockOverrides, [overrideKey]: choice } }),
+      true
+    );
   };
 
-  const handlePasteHints = (hints: PasteHint[]) => {
-    if (hints.length === 0) return;
-    setPasteHints((prev) => [...prev, ...hints]);
+  const commitMeta = (patch: Partial<ChapterMetadata>) => {
+    update(
+      (prev) => ({ ...prev, manualMetadata: { ...prev.manualMetadata, ...patch } }),
+      true
+    );
+    setEditingMeta(null);
   };
 
-  const handleUploadDocx = async (file: File) => {
-    if (isImportingDocx) return;
-    setIsImportingDocx(true);
+  const editingHooks: RendererEditingHooks = {
+    selectedBlockId,
+    editingBlockId,
+    sourceBlocks: blocks,
+    onSelectBlock: (id) => {
+      if (id !== null && editingMeta) setEditingMeta(null);
+      setSelectedBlockId(id);
+    },
+    onStartEditBlock: (id) => {
+      setSelectedBlockId(id);
+      setEditingMeta(null);
+      setEditingBlockId(id);
+    },
+    onCommitBlock: commitBlockEdit,
+    onEndEditBlock: handleEndEditBlock,
+    editingMeta,
+    onStartEditMeta: (field) => {
+      setEditingBlockId(null);
+      setEditingMeta(field);
+    },
+    onCommitMeta: commitMeta,
+    onEndEditMeta: () => setEditingMeta(null)
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Whole-document operations                                           */
+  /* ------------------------------------------------------------------ */
+
+  const resetTransient = () => {
+    setSelectedBlockId(null);
+    setEditingBlockId(null);
+    setEditingMeta(null);
+    setDrawerOpen(false);
+    setSheetOpen(false);
+  };
+
+  const applyNewDocument = (rawText: string, pasteHints: PasteHint[]) => {
+    setResetKey((k) => k + 1);
+    resetTransient();
+    update(
+      () => ({
+        ...createEmptyDoc(),
+        rawText,
+        pasteHints
+      }),
+      true
+    );
+  };
+
+  const handleLoadSample = (sampleId: string) => {
+    const sample = SAMPLE_CHAPTERS.find((s) => s.id === sampleId);
+    if (!sample) return;
+    setDrawerOpen(false);
+    applyNewDocument(sample.text, []);
+    const preset = SAMPLE_THEMES[sampleId];
+    if (preset) setConfig((prev) => ({ ...prev, ...preset }));
+  };
+
+  const handleNewDocument = () => {
+    setDrawerOpen(false);
+    applyNewDocument('', []);
+  };
+
+  const handlePasteDocument = (plainText: string, hints: PasteHint[]) => {
+    applyNewDocument(plainText, hints);
+  };
+
+  const handleEmptyDraftCommit = (text: string) => {
+    applyNewDocument(text, []);
+  };
+
+  const handleImportClick = () => {
+    setDrawerOpen(false);
+    fileInputRef.current?.click();
+  };
+
+  const handleFilePicked = async (file: File | null | undefined) => {
+    if (!file || isImporting) return;
+    const lower = file.name.toLowerCase();
+    setIsImporting(true);
     try {
-      const imported = await convertDocxFileToRichText(file);
-      if (!imported.plainText.trim()) {
-        window.alert('That Word file looks empty — nothing to import.');
+      if (lower.endsWith('.docx')) {
+        const imported = await convertDocxFileToRichText(file);
+        if (!imported.plainText.trim()) {
+          showNotice('That Word file looks empty — nothing to import.');
+          return;
+        }
+        applyNewDocument(imported.plainText, imported.hints);
+      } else {
+        const text = await file.text();
+        if (!text.trim()) {
+          showNotice('That file looks empty — nothing to import.');
+          return;
+        }
+        applyNewDocument(text, []);
+      }
+      showNotice(`Imported ${file.name}`);
+    } catch (err) {
+      console.error('Import failed:', err);
+      showNotice(
+        lower.endsWith('.docx')
+          ? 'Could not read that .docx file. Please make sure it is a valid Word document (.docx).'
+          : 'Could not read that file.'
+      );
+    } finally {
+      setIsImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Undo / redo                                                         */
+  /* ------------------------------------------------------------------ */
+
+  const prepareHistoryStep = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setSelectedBlockId(null);
+    setEditingBlockId(null);
+    setEditingMeta(null);
+  };
+
+  const handleUndo = useCallback(() => {
+    prepareHistoryStep();
+    undo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [undo]);
+
+  const handleRedo = useCallback(() => {
+    prepareHistoryStep();
+    redo();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [redo]);
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setDrawerOpen(false);
+        setSheetOpen(false);
         return;
       }
-      setRawText(imported.plainText);
-      setPasteHints(imported.hints);
-      setManualMetadata({});
-      setBlockOverrides({});
-    } catch (err) {
-      console.error('DOCX import failed:', err);
-      window.alert('Could not read that .docx file. Please make sure it is a valid Word document (.docx).');
-    } finally {
-      setIsImportingDocx(false);
-    }
-  };
-
-  const handleSelectSample = (sampleId: string) => {
-    const found = SAMPLE_CHAPTERS.find((s) => s.id === sampleId);
-    if (found) {
-      setRawText(found.text);
-      setManualMetadata({});
-      setBlockOverrides({});
-      setPasteHints([]);
-      if (sampleId === 'hernia-scrotal') {
-        setConfig((prev) => ({ ...prev, theme: 'editorial-aesthetic', columnLayout: 'single-column', fontFamily: 'newsreader' }));
-      } else if (sampleId === 'pediatrics') {
-        setConfig((prev) => ({ ...prev, theme: 'medical-clinical', columnLayout: 'single-column', fontFamily: 'baskerville' }));
-      } else if (sampleId === 'neuroscience') {
-        setConfig((prev) => ({ ...prev, theme: 'oxford-classic', columnLayout: 'single-column', fontFamily: 'garamond' }));
-      } else if (sampleId === 'history') {
-        setConfig((prev) => ({ ...prev, theme: 'editorial-aesthetic', columnLayout: 'single-column', fontFamily: 'newsreader' }));
-      } else if (sampleId === 'economics') {
-        setConfig((prev) => ({ ...prev, theme: 'cambridge-crimson', columnLayout: 'single-column', fontFamily: 'crimson' }));
+      const mod = event.ctrlKey || event.metaKey;
+      if (!mod || event.altKey) return;
+      const key = event.key.toLowerCase();
+      if (isTypingTarget(event.target as Element | null) || isTypingTarget(document.activeElement)) {
+        return; // let the browser undo inside text fields and editors
       }
+      if (key === 'z') {
+        event.preventDefault();
+        if (event.shiftKey) handleRedo();
+        else handleUndo();
+      } else if (key === 'y') {
+        event.preventDefault();
+        handleRedo();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleUndo, handleRedo]);
+
+  /* ------------------------------------------------------------------ */
+  /* Add block                                                           */
+  /* ------------------------------------------------------------------ */
+
+  const addBlock = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setDrawerOpen(false);
+    setSheetOpen(false);
+    const used = new Set(blocksRef.current.map((b) => b.id));
+    let n = 1;
+    for (const b of docRef.current.extraBlocks) {
+      const match = /^new-(\d+)$/.exec(b.id);
+      if (match) n = Math.max(n, Number(match[1]) + 1);
+    }
+    while (used.has(`new-${n}`)) n += 1;
+    const id = `new-${n}`;
+    const block: ParsedBlock = {
+      id,
+      overrideKey: `extra:${id}`,
+      keepEmpty: true,
+      type: 'paragraph',
+      rawText: ''
+    };
+    update((prev) => ({ ...prev, extraBlocks: [...prev.extraBlocks, block] }), true);
+    setSelectedBlockId(id);
+    setEditingMeta(null);
+    setEditingBlockId(id);
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Design panel + layout controls                                      */
+  /* ------------------------------------------------------------------ */
+
+  const typingActive = Boolean(editingBlockId || editingMeta || emptyTyping);
+  const effectiveZoom = fitMode ? (isPhone && typingActive ? 100 : fitZoom) : manualZoom;
+
+  const zoomBy = (delta: number) => {
+    const base = fitMode ? fitZoom : manualZoom;
+    setFitMode(false);
+    setManualZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base + delta)));
+  };
+
+  const handleApplySelectedType = (choice: BlockTypeChoice) => {
+    if (!selectedBlock) return;
+    if (selectedBlock.overrideKey) {
+      handleBlockTypeChoice(selectedBlock.overrideKey, choice);
     }
   };
 
-  const handleReset = () => {
-    setRawText('');
-    setManualMetadata({});
-    setBlockOverrides({});
-    setPasteHints([]);
+  const handleEditSelected = () => {
+    if (!selectedBlockId) return;
+    setSheetOpen(false);
+    setEditingMeta(null);
+    setEditingBlockId(selectedBlockId);
   };
+
+  const handleClearSelection = () => {
+    setSelectedBlockId(null);
+  };
+
+  const openDrawer = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setSheetOpen(false);
+    setEditingBlockId(null);
+    setEditingMeta(null);
+    setDrawerOpen(true);
+  };
+
+  const openSheet = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setDrawerOpen(false);
+    setEditingBlockId(null);
+    setEditingMeta(null);
+    setSheetOpen(true);
+  };
+
+  const closeDrawer = () => setDrawerOpen(false);
+  const closeSheet = () => setSheetOpen(false);
+
+  useEffect(() => {
+    if (isDesktop) {
+      setDrawerOpen(false);
+      setSheetOpen(false);
+    } else {
+      setFitMode(true);
+    }
+  }, [isDesktop]);
+
+  const handleBackgroundClick = () => {
+    setSelectedBlockId(null);
+    setEditingBlockId(null);
+    setEditingMeta(null);
+  };
+
+  const jumpToEntry = (entry: OutlineEntry) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setDrawerOpen(false);
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+
+    const run = () => {
+      if (!entry.blockId) {
+        scroller.scrollTo({ top: 0, behavior: 'smooth' });
+        return;
+      }
+      const target = scroller.querySelector(
+        `[data-block-id="${entry.blockId}"]`
+      ) as HTMLElement | null;
+      if (!target) return;
+      const sRect = scroller.getBoundingClientRect();
+      const r = target.getBoundingClientRect();
+      const top = scroller.scrollTop + (r.top - sRect.top) - (isPhone ? 12 : 20);
+      scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+      setSelectedBlockId(entry.blockId);
+    };
+    requestAnimationFrame(() => requestAnimationFrame(run));
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* PDF export                                                          */
+  /* ------------------------------------------------------------------ */
 
   const handleExportPdf = async () => {
     if (isExporting) return;
+
+    // 1. Commit any open in-place editor (blur fires the editor's save).
+    const active = document.activeElement as HTMLElement | null;
+    const editingNow = Boolean(editingBlockIdRef.current) || Boolean(editingMeta);
+    if (active && typeof active.blur === 'function' && (isTypingTarget(active) || editingNow)) {
+      active.blur();
+    }
+
     setIsExporting(true);
-    setExportProgress({ current: 0, total: 1, message: 'Preparing pages for export...' });
-    setExportSuccess(null);
+    setExportProgress({ current: 0, total: 1, message: 'Preparing pages for export…' });
 
     try {
+      // 2. Let the committed edit flow through pagination and measurement.
+      await new Promise<void>((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+      });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      // 3. Refuse to export a document with no words.
+      const nowDoc = docRef.current;
+      if (!nowDoc.rawText.trim() && nowDoc.extraBlocks.every(isEmptyExtraBlock)) {
+        showNotice('Your chapter is empty — type or paste some text before exporting.');
+        return;
+      }
+
       const result = await downloadDirectPdf(
         activeMetadata.chapterTitle || 'Textbook_Chapter',
         config.pageFormat,
@@ -175,117 +701,278 @@ export default function App() {
         config.pageOrientation || 'portrait'
       );
       setPdfReadyResult(result);
-      setExportSuccess('PDF created successfully!');
-      setTimeout(() => setExportSuccess(null), 4000);
-    } catch (err: any) {
+    } catch (err) {
       console.error('PDF export failed:', err);
+      showNotice('PDF export failed. Please try again.');
     } finally {
       setIsExporting(false);
       setExportProgress(null);
     }
   };
 
-  const handlePrint = () => {
-    openPrintableVectorWindow(
-      activeMetadata.chapterTitle || 'Textbook_Chapter',
-      config.pageFormat,
-      config.pageOrientation || 'portrait'
-    );
-  };
+  /* ------------------------------------------------------------------ */
+  /* Derived display values                                              */
+  /* ------------------------------------------------------------------ */
 
-  const activeFormatDims = docStyle.dimensions;
   const activeFormatMm = getPageDimensionsMm(config.pageFormat, config.pageOrientation || 'portrait');
   const pagePaddingCss = `${docStyle.marginsPx.top}px ${docStyle.marginsPx.right}px ${docStyle.marginsPx.bottom}px ${docStyle.marginsPx.left}px`;
+  const activeOutlineKey = useMemo(() => {
+    if (selectedBlockId && outline.some((e) => e.key === selectedBlockId)) return selectedBlockId;
+    return 'chapter';
+  }, [outline, selectedBlockId]);
+
+  const displayTitle = activeMetadata.chapterTitle || 'Untitled chapter';
+  const shownPageCount = isEmptyDoc
+    ? 1
+    : Math.max(1, previewPageCount || stagingPageCount || 1);
+
+  const sharedPanelProps = {
+    config,
+    onChangeConfig: setConfig,
+    activeTab: designTab,
+    onActiveTabChange: setDesignTab,
+    selectedBlock,
+    onApplySelectedType: handleApplySelectedType,
+    onEditSelected: handleEditSelected,
+    onClearSelection: handleClearSelection
+  };
+
+  const drawerFooter = (
+    <div className="p-3 space-y-3">
+      <div>
+        <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+          Examples
+        </div>
+        <div className="space-y-0.5">
+          {SAMPLE_CHAPTERS.map((sample) => (
+            <button
+              key={sample.id}
+              type="button"
+              onClick={() => handleLoadSample(sample.id)}
+              className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-neutral-50 cursor-pointer block"
+            >
+              <span className="block text-[11.5px] font-semibold text-neutral-800 truncate">
+                {sample.name}
+              </span>
+              <span className="block text-[10px] text-neutral-400 truncate">{sample.field}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <button
+          type="button"
+          onClick={handleImportClick}
+          disabled={isImporting}
+          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+        >
+          {isImporting ? 'Importing…' : 'Import file'}
+        </button>
+        <button
+          type="button"
+          onClick={handleNewDocument}
+          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+        >
+          New document
+        </button>
+      </div>
+    </div>
+  );
+
+  /* ------------------------------------------------------------------ */
+  /* Render                                                              */
+  /* ------------------------------------------------------------------ */
 
   return (
     <div
       className="flex flex-col h-screen h-[100dvh] w-full bg-white text-neutral-900 overflow-hidden font-sans"
-      style={{
-        '--print-page-width': `${activeFormatMm.width}mm`,
-        '--print-page-height': `${activeFormatMm.height}mm`,
-        '--tb-page-bg': docStyle.pageBg,
-        '--tb-page-padding': pagePaddingCss
-      } as React.CSSProperties}
+      style={
+        {
+          '--print-page-width': `${activeFormatMm.width}mm`,
+          '--print-page-height': `${activeFormatMm.height}mm`,
+          '--tb-page-bg': docStyle.pageBg,
+          '--tb-page-padding': pagePaddingCss
+        } as React.CSSProperties
+      }
     >
       <style>{`@media print { @page { size: ${activeFormatMm.width}mm ${activeFormatMm.height}mm; margin: 0; } }`}</style>
-      {/* Ultra-Clean Single Header */}
-      <Navbar
-        viewMode={viewMode}
-        onChangeViewMode={setViewMode}
-        config={config}
-        onChangeConfig={setConfig}
-        onSelectSample={handleSelectSample}
+
+      <TopBar
+        title={displayTitle}
+        outlineVisible={outlineVisible}
+        onToggleOutline={() => setOutlineVisible((prev) => !prev)}
+        onOpenDrawer={openDrawer}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        onUndo={handleUndo}
+        onRedo={handleRedo}
+        onLoadSample={handleLoadSample}
+        onImportClick={handleImportClick}
+        onNewDocument={handleNewDocument}
         onExportPdf={handleExportPdf}
-        onPrint={handlePrint}
         isExporting={isExporting}
         exportProgress={exportProgress}
-        exportSuccess={exportSuccess}
-        onReset={handleReset}
-        onOpenStyles={() => setIsStylesModalOpen(true)}
+        isImporting={isImporting}
       />
 
-      {/* Main Workspace */}
       <main className="flex-1 flex overflow-hidden min-h-0 relative">
-        {/* Editor View */}
-        {(viewMode === 'write' || viewMode === 'split') && (
-          <div
-            className={`h-full flex flex-col no-print ${
-              viewMode === 'write'
-                ? 'w-full max-w-3xl mx-auto'
-                : 'w-full md:w-[45%] border-r border-neutral-200/70'
-            }`}
-          >
-            <ChapterEditor
-              rawText={rawText}
-              onChangeText={(txt) => {
-                setRawText(txt);
-              }}
-              metadata={activeMetadata}
-              onChangeMetadata={handleChangeMetadata}
-              onPasteHints={handlePasteHints}
-              onUploadDocx={handleUploadDocx}
-              isImportingDocx={isImportingDocx}
-              structure={{
-                detections: analysis.detections,
-                autoDetect,
-                onToggleAutoDetect: setAutoDetect,
-                counts: structureCounts
-              }}
+        {/* Desktop left: outline */}
+        {isDesktop && outlineVisible && (
+          <aside className="w-60 shrink-0 border-r border-neutral-200/80 bg-white no-print min-h-0">
+            <OutlinePanel
+              entries={outline}
+              activeKey={activeOutlineKey}
+              onJump={jumpToEntry}
+              onCollapse={() => setOutlineVisible(false)}
             />
-          </div>
+          </aside>
         )}
 
-        {/* Textbook Preview View */}
-        <div
-          className={`h-full flex flex-col ${
-            viewMode === 'read'
-              ? 'w-full'
-              : viewMode === 'split'
-              ? 'hidden md:flex md:w-[55%]'
-              : 'fixed -left-[99999px] top-0 opacity-0 pointer-events-none print:static print:opacity-100 print:pointer-events-auto print:w-full print:block'
-          }`}
-          style={viewMode === 'write' ? { width: `${activeFormatDims.width}px` } : undefined}
-        >
-          <TextbookPreview
+        {/* Centre: the page is the working document */}
+        <div className="flex-1 flex flex-col min-w-0 min-h-0">
+          <WorkspaceCanvas
             metadata={activeMetadata}
             blocks={blocks}
             config={config}
-            onChangeConfig={setConfig}
-            onExportPdf={handleExportPdf}
-            isExporting={isExporting}
+            docStyle={docStyle}
+            boxMenu={boxMenu}
+            scrollRef={scrollRef}
+            zoomPercent={effectiveZoom}
+            isPhone={isPhone}
+            fitMode={fitMode}
+            onFitZoomChange={setFitZoom}
+            onPageCountChange={setPreviewPageCount}
             onBlockTypeChoice={handleBlockTypeChoice}
+            editing={editingHooks}
+            isEmptyDoc={isEmptyDoc}
+            resetKey={resetKey}
+            onEmptyDraftCommit={handleEmptyDraftCommit}
+            onEmptyTypingChange={setEmptyTyping}
+            onPasteDocument={handlePasteDocument}
+            onLoadSample={handleLoadSample}
+            onBackgroundClick={handleBackgroundClick}
           />
+
+          {/* Desktop status bar: page count + zoom */}
+          {isDesktop && (
+            <footer className="shrink-0 h-8 px-4 flex items-center justify-center gap-3 bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
+              <span data-testid="page-count" data-preview-pages={previewPageCount} data-staging-pages={stagingPageCount}>
+                {shownPageCount} page{shownPageCount === 1 ? '' : 's'}
+              </span>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() => setFitMode(true)}
+                aria-pressed={fitMode}
+                className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  fitMode
+                    ? 'font-bold text-neutral-900 bg-neutral-100'
+                    : 'hover:text-neutral-900 hover:bg-neutral-50'
+                }`}
+              >
+                Fit width
+              </button>
+              <span aria-hidden="true">·</span>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => zoomBy(-10)}
+                  title="Zoom out"
+                  aria-label="Zoom out"
+                  disabled={!fitMode && manualZoom <= ZOOM_MIN}
+                  className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                >
+                  −
+                </button>
+                <span className="w-10 text-center tabular-nums font-semibold text-neutral-700" data-testid="zoom-value">
+                  {effectiveZoom}%
+                </span>
+                <button
+                  type="button"
+                  onClick={() => zoomBy(10)}
+                  title="Zoom in"
+                  aria-label="Zoom in"
+                  disabled={!fitMode && manualZoom >= ZOOM_MAX}
+                  className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                >
+                  +
+                </button>
+              </div>
+              <span aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={addBlock}
+                title="Add a new paragraph block"
+                aria-label="Add block"
+                data-testid="desktop-add-block"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add block</span>
+              </button>
+            </footer>
+          )}
         </div>
+
+        {/* Desktop right: permanent design panel */}
+        {isDesktop && (
+          <aside
+            className="w-[340px] xl:w-[360px] shrink-0 border-l border-neutral-200/80 bg-white no-print h-full min-h-0 overflow-hidden"
+            aria-label="Design"
+            data-design-panel
+          >
+            <DesignPanel {...sharedPanelProps} />
+          </aside>
+        )}
       </main>
 
-      {/* Permanent Off-Screen Print/Export Staging Engine */}
-      {/* Dynamic layout dimensions matching config.pageFormat, zero scaling, immune to mobile viewMode & hidden tabs */}
+      {/* Phone bottom bar */}
+      {isPhone && (
+        <nav
+          className="shrink-0 bg-white border-t border-neutral-200/90 grid grid-cols-3 z-30 no-print"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+          aria-label="Workspace"
+        >
+          <button
+            type="button"
+            onClick={openDrawer}
+            className="flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer"
+            aria-label="Outline and document menu"
+          >
+            <ListTree className="w-[18px] h-[18px]" />
+            <span className="text-[10px] font-semibold">Outline</span>
+          </button>
+          <button
+            type="button"
+            onClick={openSheet}
+            className={`flex flex-col items-center justify-center gap-0.5 py-2 active:bg-neutral-100 cursor-pointer ${
+              sheetOpen ? 'text-neutral-950 font-bold' : 'text-neutral-600'
+            }`}
+            aria-label="Design"
+          >
+            <SlidersHorizontal className="w-[18px] h-[18px]" />
+            <span className="text-[10px] font-semibold">Design</span>
+          </button>
+          <button
+            type="button"
+            onClick={addBlock}
+            className="flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer"
+            aria-label="Add block"
+            title="Add a new paragraph block"
+          >
+            <Plus className="w-[18px] h-[18px]" />
+            <span className="text-[10px] font-semibold">Add</span>
+          </button>
+        </nav>
+      )}
+
+      {/* Off-screen export staging (no editing chrome, never visible) */}
       <div
         id="textbook-export-staging"
         className="fixed left-0 top-0 pointer-events-none opacity-[0.001] z-[-1] overflow-hidden"
         style={{
-          width: `${activeFormatDims.width}px`,
-          minHeight: `${activeFormatDims.height}px`,
+          width: `${docStyle.dimensions.width}px`,
+          minHeight: `${docStyle.dimensions.height}px`,
           WebkitTextSizeAdjust: 'none',
           textSizeAdjust: 'none'
         }}
@@ -297,84 +984,81 @@ export default function App() {
             blocks={blocks}
             config={config}
             mode="sheets"
+            onPageCountChange={setStagingPageCount}
           />
         </div>
       </div>
 
-      {/* Mobile/iPhone Bottom Navigation Bar */}
-      <nav className="md:hidden sticky bottom-0 inset-x-0 bg-white/95 backdrop-blur-md border-t border-neutral-200/80 px-2 py-1.5 flex items-center justify-around z-30 no-print pb-[max(0.5rem,env(safe-area-inset-bottom))] shadow-lg">
-        <button
-          type="button"
-          onClick={() => {
-            setViewMode('write');
-            setIsStylesModalOpen(false);
-          }}
-          className={`flex-1 flex flex-col items-center py-1 rounded-lg transition-colors cursor-pointer ${
-            viewMode === 'write' && !isStylesModalOpen
-              ? 'text-neutral-950 font-bold bg-neutral-100/90'
-              : 'text-neutral-500 hover:text-neutral-900'
-          }`}
+      {/* Phone: outline drawer */}
+      {isPhone && drawerOpen && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Outline and document menu"
         >
-          <Edit3 className="w-4 h-4 mb-0.5" />
-          <span className="text-[10px]">Editor</span>
-        </button>
+          <div className="ph-fade absolute inset-0 bg-black/35" onClick={closeDrawer} />
+          <div className="ph-drawer-panel absolute inset-y-0 left-0 w-[86%] max-w-[335px] bg-white shadow-2xl flex flex-col overflow-hidden">
+            <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-neutral-100 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="w-6 h-6 rounded-md bg-neutral-900 text-white flex items-center justify-center shrink-0">
+                  <BookOpen className="w-3.5 h-3.5" />
+                </span>
+                <span className="font-serif font-bold text-base text-neutral-950">PixelHint</span>
+              </div>
+              <button
+                type="button"
+                onClick={closeDrawer}
+                aria-label="Close menu"
+                className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+              >
+                <X className="w-4.5 h-4.5" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0">
+              <OutlinePanel
+                entries={outline}
+                activeKey={activeOutlineKey}
+                onJump={jumpToEntry}
+                footer={drawerFooter}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
-        <button
-          type="button"
-          onClick={() => {
-            setViewMode('read');
-            setIsStylesModalOpen(false);
-          }}
-          className={`flex-1 flex flex-col items-center py-1 rounded-lg transition-colors relative cursor-pointer ${
-            viewMode === 'read' && !isStylesModalOpen
-              ? 'text-neutral-950 font-bold bg-neutral-100/90'
-              : 'text-neutral-500 hover:text-neutral-900'
-          }`}
+      {/* Phone: design bottom sheet */}
+      {isPhone && sheetOpen && (
+        <div
+          className="fixed inset-0 z-50 lg:hidden"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Design"
         >
-          <BookOpen className="w-4 h-4 mb-0.5" />
-          <span className="text-[10px]">Preview</span>
-          {blocks.length > 0 && (
-            <span className="absolute top-1 right-1/4 w-1.5 h-1.5 rounded-full bg-blue-600" />
-          )}
-        </button>
+          <div className="ph-fade absolute inset-0 bg-black/25" onClick={closeSheet} />
+          <div className="ph-sheet-panel absolute inset-x-0 bottom-0 h-[68dvh] max-h-[70dvh] bg-white rounded-t-2xl shadow-2xl border-t border-neutral-200 flex flex-col overflow-hidden">
+            <div className="shrink-0 flex flex-col items-center pt-2 pb-1.5 border-b border-neutral-100">
+              <div className="h-1 w-10 rounded-full bg-neutral-300 mb-1.5" aria-hidden="true" />
+              <div className="w-full flex items-center justify-between px-4">
+                <span className="text-sm font-bold text-neutral-900">Design</span>
+                <button
+                  type="button"
+                  onClick={closeSheet}
+                  aria-label="Close design panel"
+                  className="w-8 h-8 -my-1 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 min-h-0 overflow-hidden">
+              <DesignPanel {...sharedPanelProps} />
+            </div>
+          </div>
+        </div>
+      )}
 
-        <button
-          type="button"
-          onClick={() => setIsStylesModalOpen(true)}
-          className={`flex-1 flex flex-col items-center py-1 rounded-lg transition-colors cursor-pointer ${
-            isStylesModalOpen
-              ? 'text-neutral-950 font-bold bg-neutral-100/90'
-              : 'text-neutral-500 hover:text-neutral-900'
-          }`}
-        >
-          <SlidersHorizontal className="w-4 h-4 mb-0.5" />
-          <span className="text-[10px]">Styles</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={handleExportPdf}
-          disabled={isExporting}
-          className="flex-1 flex flex-col items-center py-1 text-blue-700 hover:text-blue-900 rounded-lg transition-colors disabled:opacity-50 cursor-pointer"
-        >
-          {isExporting ? (
-            <Loader2 className="w-4 h-4 mb-0.5 animate-spin text-blue-600" />
-          ) : (
-            <Download className="w-4 h-4 mb-0.5" />
-          )}
-          <span className="text-[10px] font-semibold">{isExporting ? 'Exporting' : 'Get PDF'}</span>
-        </button>
-      </nav>
-
-      {/* Global Style Drawer Modal (100% Reliable on Desktop & iPhone) */}
-      <StyleDrawerModal
-        isOpen={isStylesModalOpen}
-        onClose={() => setIsStylesModalOpen(false)}
-        config={config}
-        onChangeConfig={setConfig}
-      />
-
-      {/* PDF Ready Modal (Provides direct Save to Files / Share Sheet & Viewing for iOS Safari & Desktop) */}
+      {/* PDF ready modal */}
       <PdfReadyModal
         isOpen={Boolean(pdfReadyResult)}
         onClose={() => setPdfReadyResult(null)}
@@ -384,6 +1068,28 @@ export default function App() {
         chapterTitle={activeMetadata.chapterTitle}
         totalPages={pdfReadyResult?.totalPages}
       />
+
+      {/* Hidden import input */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept=".docx,.md,.markdown,.txt,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain,text/markdown"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          void handleFilePicked(file);
+        }}
+      />
+
+      {/* Quiet notice toast */}
+      {notice && (
+        <div
+          role="status"
+          className="fixed left-1/2 -translate-x-1/2 bottom-20 lg:bottom-14 z-[70] max-w-[88vw] rounded-full bg-neutral-900 text-white text-xs font-semibold px-4 py-2 shadow-xl text-center"
+        >
+          {notice}
+        </div>
+      )}
     </div>
   );
 }

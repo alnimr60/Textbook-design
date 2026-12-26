@@ -1,4 +1,9 @@
 import { CalloutType, ParsedBlock } from '../types';
+import {
+  BUILTIN_BOX_LABELS,
+  ResolvedCalloutConfig,
+  resolveCalloutConfig
+} from './calloutRules';
 
 function hashString(input: string): string {
   let hash = 5381;
@@ -48,16 +53,58 @@ const CALLOUT_LABELS: Record<CalloutType, string> = {
   warning: 'WARNING',
   theorem: 'THEOREM',
   summary: 'SUMMARY',
-  'so-what': 'THE "SO WHAT?" FACTOR'
+  'so-what': 'So what?'
 };
 
-export function applyBlockTypeChoice(block: ParsedBlock, choice: string): ParsedBlock {
+export interface BoxChoiceInfo {
+  type: CalloutType;
+  styleId: string;
+  title: string;
+}
+
+/** Resolves the callout type, style id and default title for a `box:<styleId>` choice. */
+export function resolveBoxStyleChoice(
+  styleId: string,
+  calloutConfig?: ResolvedCalloutConfig
+): BoxChoiceInfo {
+  const config = calloutConfig || resolveCalloutConfig(undefined);
+  const rule = config.rules.find((r) => r.id === styleId);
+  if (rule) {
+    return {
+      type: rule.type,
+      styleId,
+      title: rule.fixedTitle || CALLOUT_LABELS[rule.type] || BUILTIN_BOX_LABELS[rule.type] || 'NOTE'
+    };
+  }
+  // A built-in type that is currently switched off as a trigger can still be applied by hand.
+  if (!styleId.includes(':') && styleId in CALLOUT_LABELS) {
+    const type = styleId as CalloutType;
+    return {
+      type,
+      styleId,
+      title: CALLOUT_LABELS[type] || BUILTIN_BOX_LABELS[type] || 'NOTE'
+    };
+  }
+  return { type: 'note', styleId, title: CALLOUT_LABELS.note };
+}
+
+export function applyBlockTypeChoice(
+  block: ParsedBlock,
+  choice: string,
+  calloutConfig?: ResolvedCalloutConfig
+): ParsedBlock {
   const next: ParsedBlock = { ...block, userOverride: true };
-  if (choice.startsWith('callout:')) {
-    const calloutType = choice.slice('callout:'.length) as CalloutType;
+  if (choice.startsWith('callout:') || choice.startsWith('box:')) {
+    const explicitStyleId =
+      choice.startsWith('box:') ? choice.slice('box:'.length) : choice.slice('callout:'.length);
+    const info = resolveBoxStyleChoice(explicitStyleId, calloutConfig);
+    const keepExisting =
+      block.type === 'callout' && block.calloutStyleId === info.styleId && Boolean(block.title);
     next.type = 'callout';
-    next.calloutType = calloutType;
-    next.title = block.type === 'callout' && block.title ? block.title : CALLOUT_LABELS[calloutType] || 'NOTE';
+    next.calloutType = info.type;
+    next.calloutStyleId = info.styleId;
+    next.title = keepExisting ? block.title : info.title;
+    next.rawText = block.rawText || '';
     return next;
   }
 
@@ -77,13 +124,12 @@ export function applyBlockTypeChoice(block: ParsedBlock, choice: string): Parsed
     case 'paragraph':
     default:
       next.type = 'paragraph';
-      delete next.calloutType;
-      delete next.title;
       break;
   }
 
   if (choice === 'paragraph' || choice.startsWith('heading-') || choice === 'quote') {
     delete next.calloutType;
+    delete next.calloutStyleId;
     delete next.title;
   }
   return next;
@@ -91,11 +137,12 @@ export function applyBlockTypeChoice(block: ParsedBlock, choice: string): Parsed
 
 export function applyBlockOverrides(
   blocks: ParsedBlock[],
-  overrides: Record<string, string>
+  overrides: Record<string, string>,
+  calloutConfig?: ResolvedCalloutConfig
 ): ParsedBlock[] {
   if (!overrides || Object.keys(overrides).length === 0) return blocks;
   return blocks.map((block) => {
     const choice = block.overrideKey ? overrides[block.overrideKey] : undefined;
-    return choice ? applyBlockTypeChoice(block, choice) : block;
+    return choice ? applyBlockTypeChoice(block, choice, calloutConfig) : block;
   });
 }

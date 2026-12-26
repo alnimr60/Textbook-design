@@ -4,11 +4,14 @@ import {
   PasteHint,
   StructureDetection
 } from '../types';
+import { ResolvedCalloutConfig, lineLooksLikeCallout, resolveCalloutConfig } from './calloutRules';
 
 export interface StructureAnalysisInput {
   rawText: string;
   autoDetect?: boolean;
   pasteHints?: PasteHint[];
+  /** Same callout rules given to the parser, so labelled boxes never become headings. */
+  callouts?: ResolvedCalloutConfig;
 }
 
 export interface StructureAnalysisResult {
@@ -143,9 +146,11 @@ function detectHeading(
   trimmed: string,
   index: number,
   lines: string[],
-  firstContentIndex: number
+  firstContentIndex: number,
+  callouts: ResolvedCalloutConfig
 ): HeadingHit | null {
   if (index === firstContentIndex) return null;
+  if (lineLooksLikeCallout(trimmed, callouts)) return null;
   if (CALLOUT_PREFIX.test(trimmed)) return null;
   if (isExplicitOrStructuralLine(trimmed)) {
     // Numbered / labelled heading forms are not ordinary list lines; handle those separately below.
@@ -285,8 +290,10 @@ const HINT_REASON_LABELS: Record<string, string> = {
 export function analyzeStructure({
   rawText,
   autoDetect = true,
-  pasteHints = []
+  pasteHints = [],
+  callouts
 }: StructureAnalysisInput): StructureAnalysisResult {
+  const calloutConfig = callouts || resolveCalloutConfig(undefined);
   const normalized = (rawText || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   const lines = normalized.split('\n');
   const detections: StructureDetection[] = [];
@@ -345,7 +352,7 @@ export function analyzeStructure({
       continue;
     }
 
-    const hit = detectHeading(trimmed, i, lines, firstContentIndex);
+    const hit = detectHeading(trimmed, i, lines, firstContentIndex, calloutConfig);
     if (hit) {
       const marker = hit.level === 'heading-3' ? '### ' : '## ';
       out.push(`${marker}${trimmed}`);

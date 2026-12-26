@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState, useLayoutEffect } from 'react';
+import React, { useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
 import {
   Info,
   BookOpen,
@@ -14,10 +14,8 @@ import {
   Calculator,
   HelpCircle,
   Check,
-  X,
   Table as TableIcon,
   ArrowRight,
-  RotateCcw,
   GitBranch,
   SlidersHorizontal
 } from 'lucide-react';
@@ -42,6 +40,32 @@ import {
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
 import { getPageDimensionsPx } from '../utils/pageSizes';
+import { BlockInlineEditor, EditorBar as InlineEditorBar } from './BlockInlineEditor';
+import { EditableText } from './EditableText';
+
+export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
+
+/** Preview-only editing hooks. Staging/export renders never receive this object. */
+export interface RendererEditingHooks {
+  selectedBlockId: string | null;
+  editingBlockId: string | null;
+  /** Un-paginated blocks (before page splitting); edits apply to these full blocks. */
+  sourceBlocks: ParsedBlock[];
+  onSelectBlock: (id: string | null) => void;
+  onStartEditBlock: (id: string) => void;
+  onCommitBlock: (id: string, patch: Partial<ParsedBlock>) => void;
+  onEndEditBlock: () => void;
+  editingMeta: EditableMetaField | null;
+  onStartEditMeta: (field: EditableMetaField) => void;
+  onCommitMeta: (patch: Partial<ChapterMetadata>) => void;
+  onEndEditMeta: () => void;
+}
+
+export interface BoxMenuOption {
+  id: string;
+  label: string;
+  group?: string;
+}
 
 export interface TextbookRendererProps {
   metadata: ChapterMetadata;
@@ -50,6 +74,12 @@ export interface TextbookRendererProps {
   mode?: 'sheets' | 'fluid-mobile';
   /** When provided, each block gets a small "Type" control to reclassify it (preview only). */
   onBlockTypeChoice?: (overrideKey: string, choice: BlockTypeChoice) => void;
+  /** Box choices shown in the on-page type menu (built-ins + user boxes). */
+  boxMenu?: BoxMenuOption[];
+  /** In-place editing hooks (preview only; omitted for staging/export). */
+  editing?: RendererEditingHooks;
+  /** Reports how many pages the renderer currently paginates into (preview and staging alike). */
+  onPageCountChange?: (count: number) => void;
 }
 
 const BLOCK_TYPE_CHOICES: Array<{ id: BlockTypeChoice; label: string; group: string }> = [
@@ -153,6 +183,239 @@ const BlockTypeChrome: React.FC<{
   );
 };
 
+const TEXT_TYPE_CHOICES: Array<{ id: BlockTypeChoice; label: string }> = [
+  { id: 'paragraph', label: 'Paragraph' },
+  { id: 'heading-1', label: 'Heading 1' },
+  { id: 'heading-2', label: 'Heading 2' },
+  { id: 'heading-3', label: 'Heading 3' },
+  { id: 'quote', label: 'Quote' }
+];
+
+const FALLBACK_BOX_CHOICES: BoxMenuOption[] = [
+  { id: 'box:note', label: 'Note' },
+  { id: 'box:definition', label: 'Definition' },
+  { id: 'box:key-takeaway', label: 'Key takeaway' },
+  { id: 'box:example', label: 'Example' },
+  { id: 'box:case-study', label: 'Case study' },
+  { id: 'box:warning', label: 'Warning' },
+  { id: 'box:theorem', label: 'Theorem' },
+  { id: 'box:summary', label: 'Summary' },
+  { id: 'box:so-what', label: 'So what?' }
+];
+
+function blockTypeTagLabel(block: ParsedBlock): string {
+  switch (block.type) {
+    case 'paragraph':
+    case 'lead-paragraph':
+      return 'Text';
+    case 'heading-1':
+      return 'H1';
+    case 'heading-2':
+      return 'H2';
+    case 'heading-3':
+      return 'H3';
+    case 'callout':
+      return (block.title || block.calloutType || 'Box').replace(/\s+/g, ' ').trim().slice(0, 16) || 'Box';
+    case 'list-unordered':
+    case 'list-ordered':
+      return 'List';
+    case 'table':
+      return 'Table';
+    case 'question-mcq':
+    case 'question-open':
+    case 'question-matching':
+      return 'Question';
+    case 'quote':
+    case 'pullquote':
+      return 'Quote';
+    default:
+      return block.type.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+}
+
+function currentTypeChoice(block: ParsedBlock): string {
+  if (block.type === 'callout') {
+    const styleId = block.calloutStyleId || block.calloutType || 'note';
+    return `box:${styleId}`;
+  }
+  if (block.type === 'lead-paragraph') return 'paragraph';
+  return block.type;
+}
+
+const EditableBlockShell: React.FC<{
+  pageBlock: ParsedBlock;
+  sourceBlock?: ParsedBlock;
+  editing: RendererEditingHooks;
+  config: TextbookConfig;
+  docStyle: ResolvedDocumentStyle;
+  boxMenu: BoxMenuOption[];
+  onBlockTypeChoice?: (overrideKey: string, choice: BlockTypeChoice) => void;
+  children: React.ReactNode;
+}> = ({ pageBlock, sourceBlock, editing, config, docStyle, boxMenu, onBlockTypeChoice, children }) => {
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const sourceId = pageBlock.sourceId || pageBlock.id;
+  const selected = editing.selectedBlockId === sourceId;
+  const isEditing = editing.editingBlockId === sourceId && Boolean(sourceBlock);
+  const isFirstPiece =
+    pageBlock.id === sourceId ||
+    pageBlock.sourceItemOffset === 0 ||
+    pageBlock.id === `${sourceId}-a`;
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [menuOpen]);
+
+  if (isEditing && !isFirstPiece) return null;
+
+  const menu = boxMenu.length > 0 ? boxMenu : FALLBACK_BOX_CHOICES;
+  const activeChoice = currentTypeChoice(sourceBlock || pageBlock);
+  const overrideKey = pageBlock.overrideKey;
+  const editingNow = isEditing && Boolean(sourceBlock);
+
+  const applyChoice = (choice: BlockTypeChoice) => {
+    // Commit any open editor draft before the type changes, so typed words are never lost.
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function') active.blur();
+    onBlockTypeChoice?.(overrideKey!, choice);
+    setMenuOpen(false);
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      className={`group/edit relative rounded-sm ${
+        selected
+          ? 'ring-2 ring-sky-500/70'
+          : editingNow
+          ? ''
+          : 'hover:ring-1 hover:ring-sky-300/70'
+      }`}
+      data-block-id={sourceId}
+      data-block-type={pageBlock.type}
+      data-editing={editingNow ? 'true' : undefined}
+      onClick={(e) => {
+        e.stopPropagation();
+        editing.onSelectBlock(sourceId);
+      }}
+    >
+      {editingNow && sourceBlock ? (
+        <div className="cursor-text">
+          <BlockInlineEditor
+            block={sourceBlock}
+            config={config}
+            docStyle={docStyle}
+            onCommit={(patch) => editing.onCommitBlock(sourceId, patch)}
+            onCancel={editing.onEndEditBlock}
+          />
+        </div>
+      ) : (
+        <div
+          className="cursor-text"
+          onClick={(e) => {
+            const target = e.target as HTMLElement | null;
+            if (target && target.closest('button, a, input, textarea, select, [role="button"]')) return;
+            e.stopPropagation();
+            editing.onSelectBlock(sourceId);
+            editing.onStartEditBlock(sourceId);
+          }}
+        >
+          {children}
+        </div>
+      )}
+
+      {onBlockTypeChoice && overrideKey && (
+        <div
+          className={`no-print print:hidden absolute -top-3 right-0 z-30 ${
+            menuOpen || selected
+              ? 'opacity-100'
+              : 'opacity-95 md:opacity-0 md:group-hover/edit:opacity-100 md:focus-within:opacity-100'
+          } transition-opacity duration-150`}
+          onClick={(e) => e.stopPropagation()}
+        >
+          <button
+            type="button"
+            title="Change this block's type"
+            aria-label="Change block type"
+            aria-expanded={menuOpen}
+            onMouseDown={(e) => e.preventDefault()}
+            onClick={(e) => {
+              e.stopPropagation();
+              editing.onSelectBlock(sourceId);
+              setMenuOpen((prev) => !prev);
+            }}
+            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border shadow-sm cursor-pointer select-none max-w-[150px] ${
+              selected || menuOpen
+                ? 'bg-neutral-900 text-white border-neutral-900'
+                : 'bg-white text-neutral-600 border-neutral-300 hover:text-neutral-950 hover:border-neutral-500'
+            }`}
+          >
+            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+            <span className="truncate">{blockTypeTagLabel(sourceBlock || pageBlock)}</span>
+          </button>
+
+          {menuOpen && (
+            <div className="absolute right-0 top-full mt-1 w-52 max-h-80 overflow-y-auto rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-xs text-neutral-800 z-50">
+              <div className="px-3 pt-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                Text
+              </div>
+              {TEXT_TYPE_CHOICES.map((opt) => {
+                const active = activeChoice === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyChoice(opt.id)}
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
+                      active ? 'font-bold text-neutral-950 bg-neutral-50' : 'font-medium text-neutral-700'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-neutral-900 shrink-0" />}
+                  </button>
+                );
+              })}
+              <div className="px-3 pt-2 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400 border-t border-neutral-100 mt-1">
+                Boxes
+              </div>
+              {menu.map((opt) => {
+                const active = activeChoice === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyChoice(opt.id as BlockTypeChoice)}
+                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
+                      active ? 'font-bold text-neutral-950 bg-neutral-50' : 'font-medium text-neutral-700'
+                    }`}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    {active && <Check className="w-3.5 h-3.5 text-neutral-900 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};
+
 export const PAGE_DIMENSIONS: Record<string, { width: number; height: number }> = {
   'A4': getPageDimensionsPx('A4'),
   'Letter': getPageDimensionsPx('Letter'),
@@ -248,6 +511,22 @@ const CALLOUT_ICONS: Record<CalloutType, React.FC<{ className?: string; style?: 
   'so-what': Sparkles
 };
 
+const CALLOUT_ICON_BY_NAME: Record<string, React.FC<{ className?: string; style?: React.CSSProperties }>> = {
+  Info,
+  BookOpen,
+  CheckCircle2,
+  Lightbulb,
+  FileText,
+  AlertTriangle,
+  Compass,
+  ListOrdered,
+  Sparkles,
+  Quote,
+  Calculator,
+  HelpCircle,
+  TrendingUp
+};
+
 /**
  * Layout height in unscaled CSS pixels. `offsetHeight` ignores ancestor CSS transforms,
  * so the preview's fit-to-screen scale cannot shrink measured block heights. Preview and
@@ -290,7 +569,10 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   blocks,
   config,
   mode = 'sheets',
-  onBlockTypeChoice
+  onBlockTypeChoice,
+  boxMenu,
+  editing,
+  onPageCountChange
 }) => {
   const docStyle = useMemo(() => resolveDocumentStyle(config), [config]);
   const theme = docStyle.theme;
@@ -319,7 +601,39 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const [measuredState, setMeasuredState] = useState<{ key: string; metrics: MeasuredLayoutMetrics } | null>(null);
 
   const measureKey = useMemo(() => {
-    const blockSig = bodyBlocks.map((b) => `${b.id}:${b.type}:${(b.rawText || '').length}`).join('|');
+    // Full content signature (not just lengths): a same-length edit must re-measure.
+    const blockSig = bodyBlocks
+      .map((b) =>
+        JSON.stringify([
+          b.id,
+          b.type,
+          b.rawText,
+          b.title,
+          b.author,
+          b.items,
+          b.nestedListItems,
+          b.startIndex,
+          b.tableData,
+          b.questionText,
+          b.questionNumber,
+          b.options,
+          b.correctAnswer,
+          b.explanation,
+          b.hintOrAnswer,
+          b.showSolutionByDefault,
+          b.calloutType,
+          b.calloutStyleId,
+          b.statValue,
+          b.statLabel,
+          b.matchingData,
+          b.treeData,
+          b.flowChartData,
+          b.subtitle,
+          b.formulaNotation,
+          b.stepNumber
+        ])
+      )
+      .join('|');
     return [
       config.pageFormat,
       config.pageOrientation || 'portrait',
@@ -452,6 +766,84 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   }, [bodyBlocks, config, metadata.chapterSubtitle, isTopEpigraph, activeMetrics]);
 
   const totalPages = pages.length;
+
+  useEffect(() => {
+    onPageCountChange?.(totalPages);
+  }, [totalPages, onPageCountChange]);
+
+  // Source blocks for editing: page copies (`-a`, `-b`, `-1`, `-2`) resolve to their full block.
+  const sourceById = useMemo(() => {
+    const map = new Map<string, ParsedBlock>();
+    for (const b of editing?.sourceBlocks || blocks) map.set(b.id, b);
+    return map;
+  }, [editing?.sourceBlocks, blocks]);
+
+  const resolvedBoxMenu = boxMenu || [];
+
+  const renderEpigraphBody = (): React.ReactNode => {
+    if (!firstBlock) return null;
+    const body = (
+      <div
+        className="mt-3 mx-auto max-w-xl p-3 rounded-lg text-left border-l-4 italic text-xs"
+        style={{
+          backgroundColor: theme.cardBgColor,
+          borderColor: theme.secondaryColor
+        }}
+      >
+        <div className="flex items-start gap-2">
+          <Quote className="w-3.5 h-3.5 shrink-0 text-neutral-400 mt-0.5" />
+          <div>
+            <p className="text-neutral-700 leading-relaxed">
+              {firstBlock.rawText}
+            </p>
+            {firstBlock.author && (
+              <p
+                className="text-[10px] font-sans font-semibold text-right mt-1 not-italic tracking-wider uppercase"
+                style={{ color: theme.primaryColor }}
+              >
+                — {firstBlock.author}
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+    if (!editing) return body;
+    const sourceBlock = sourceById.get(firstBlock.sourceId || firstBlock.id) || firstBlock;
+    return (
+      <EditableBlockShell
+        pageBlock={firstBlock}
+        sourceBlock={sourceBlock}
+        editing={editing}
+        config={config}
+        docStyle={docStyle}
+        boxMenu={resolvedBoxMenu}
+        onBlockTypeChoice={onBlockTypeChoice}
+      >
+        {body}
+      </EditableBlockShell>
+    );
+  };
+
+  /** Preview block renderer: editable shell when editing is on, plain otherwise. */
+  const renderPageBlock = (block: ParsedBlock, idx: number): React.ReactNode => {
+    if (!editing) return renderPreviewBlock(block, idx);
+    const sourceId = block.sourceId || block.id;
+    const sourceBlock = sourceById.get(sourceId);
+    return (
+      <EditableBlockShell
+        pageBlock={block}
+        sourceBlock={sourceBlock}
+        editing={editing}
+        config={config}
+        docStyle={docStyle}
+        boxMenu={resolvedBoxMenu}
+        onBlockTypeChoice={onBlockTypeChoice}
+      >
+        {renderBlock(block, config, docStyle, idx)}
+      </EditableBlockShell>
+    );
+  };
 
   // Preview-only block rendering: adds the "Type" correction control when a handler is provided.
   // Staging/export renders never pass the handler, so exported pages stay pixel-identical.
@@ -758,84 +1150,155 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             })()}
 
             {/* Page Content Stream */}
-            <div className="relative flex-1 flex flex-col min-h-0 overflow-hidden">
+            <div
+              className={`relative flex-1 flex flex-col min-h-0 ${
+                editing ? 'overflow-visible' : 'overflow-hidden'
+              }`}
+            >
               {/* Chapter Opener (Only on First Page) */}
-              {isFirstPage && (
-                <header
-                  className="mb-4 text-center relative border-b pb-4 shrink-0"
-                  style={{ borderColor: theme.borderColor }}
-                >
-                  {/* Chapter Badge */}
-                  <div className="flex items-center justify-center gap-3 mb-2">
-                    {config.showDecorators && (
-                      <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
-                    )}
-                    <span
-                      className="text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
-                      style={{
-                        color: theme.badgeText || theme.primaryColor,
-                        backgroundColor: theme.badgeBg,
-                        fontFamily: headingFont
-                      }}
-                    >
-                      {metadata.chapterNumber}
-                    </span>
-                    {config.showDecorators && (
-                      <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
-                    )}
-                  </div>
-
-                  {/* Chapter Main Title */}
-                  <h1
-                    className="font-bold mb-2"
-                    style={headingToCss(docStyle.chapterTitle)}
+              {isFirstPage && (() => {
+                const metaEditing = editing?.editingMeta || null;
+                const badgeStyle: React.CSSProperties = {
+                  color: theme.badgeText || theme.primaryColor,
+                  backgroundColor: theme.badgeBg,
+                  fontFamily: headingFont
+                };
+                const metaClick = (field: EditableMetaField) =>
+                  editing
+                    ? (e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        editing.onStartEditMeta(field);
+                      }
+                    : undefined;
+                const finishMetaBlur = () => {
+                  (document.activeElement as HTMLElement | null)?.blur();
+                };
+                return (
+                  <header
+                    className="mb-4 text-center relative border-b pb-4 shrink-0"
+                    style={{ borderColor: theme.borderColor }}
                   >
-                    {metadata.chapterTitle}
-                  </h1>
-
-                  {/* Subtitle */}
-                  {metadata.chapterSubtitle && (
-                    <p
-                      className="text-sm italic text-neutral-600 max-w-2xl mx-auto font-serif"
-                      style={{ color: theme.secondaryColor }}
-                    >
-                      {metadata.chapterSubtitle}
-                    </p>
-                  )}
-
-                  {/* Top Epigraph / Quote */}
-                  {isTopEpigraph && (
-                    <div
-                      className="mt-3 mx-auto max-w-xl p-3 rounded-lg text-left border-l-4 italic text-xs"
-                      style={{
-                        backgroundColor: theme.cardBgColor,
-                        borderColor: theme.secondaryColor
-                      }}
-                    >
-                      <div className="flex items-start gap-2">
-                        <Quote className="w-3.5 h-3.5 shrink-0 text-neutral-400 mt-0.5" />
-                        <div>
-                          <p className="text-neutral-700 leading-relaxed">
-                            {firstBlock.rawText}
-                          </p>
-                          {firstBlock.author && (
-                            <p
-                              className="text-[10px] font-sans font-semibold text-right mt-1 not-italic tracking-wider uppercase"
-                              style={{ color: theme.primaryColor }}
-                            >
-                              — {firstBlock.author}
-                            </p>
-                          )}
-                        </div>
-                      </div>
+                    {/* Chapter Badge */}
+                    <div className="flex items-center justify-center gap-3 mb-2">
+                      {config.showDecorators && (
+                        <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+                      )}
+                      {editing && metaEditing === 'chapterNumber' ? (
+                        <span
+                          className="relative inline-block text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
+                          style={badgeStyle}
+                          data-meta-editing="true"
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
+                          <EditableText
+                            value={metadata.chapterNumber}
+                            onChange={(v) => editing.onCommitMeta({ chapterNumber: v })}
+                            onDone={editing.onEndEditMeta}
+                            singleLine
+                            placeholder="CHAPTER"
+                            ariaLabel="Edit chapter label"
+                            className="min-w-[72px] text-center"
+                            style={badgeStyle}
+                          />
+                        </span>
+                      ) : (
+                        <span
+                          className={`text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded ${
+                            editing ? 'cursor-text hover:ring-1 hover:ring-sky-300' : ''
+                          }`}
+                          style={badgeStyle}
+                          onClick={metaClick('chapterNumber')}
+                          title={editing ? 'Edit chapter label' : undefined}
+                        >
+                          {metadata.chapterNumber}
+                        </span>
+                      )}
+                      {config.showDecorators && (
+                        <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+                      )}
                     </div>
-                  )}
-                </header>
-              )}
+
+                    {/* Chapter Main Title */}
+                    {editing && metaEditing === 'chapterTitle' ? (
+                      <div className="relative" data-meta-editing="true" onClick={(e) => e.stopPropagation()}>
+                        <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
+                        <EditableText
+                          as="h1"
+                          value={metadata.chapterTitle}
+                          onChange={(v) => editing.onCommitMeta({ chapterTitle: v })}
+                          onDone={editing.onEndEditMeta}
+                          singleLine
+                          placeholder="Chapter title"
+                          ariaLabel="Edit chapter title"
+                          className="font-bold mb-2 w-full"
+                          style={headingToCss(docStyle.chapterTitle)}
+                        />
+                      </div>
+                    ) : (
+                      <h1
+                        className={`font-bold mb-2 ${
+                          editing ? 'cursor-text hover:ring-1 hover:ring-sky-300 rounded' : ''
+                        }`}
+                        style={headingToCss(docStyle.chapterTitle)}
+                        onClick={metaClick('chapterTitle')}
+                        title={editing ? 'Edit chapter title' : undefined}
+                      >
+                        {metadata.chapterTitle}
+                      </h1>
+                    )}
+
+                    {/* Subtitle */}
+                    {editing && metaEditing === 'chapterSubtitle' ? (
+                      <div className="relative max-w-2xl mx-auto" data-meta-editing="true" onClick={(e) => e.stopPropagation()}>
+                        <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
+                        <EditableText
+                          as="p"
+                          value={metadata.chapterSubtitle || ''}
+                          onChange={(v) => editing.onCommitMeta({ chapterSubtitle: v })}
+                          onDone={editing.onEndEditMeta}
+                          singleLine
+                          placeholder="Add a subtitle"
+                          ariaLabel="Edit chapter subtitle"
+                          className="text-sm italic text-neutral-600 w-full"
+                          style={{ color: theme.secondaryColor }}
+                        />
+                      </div>
+                    ) : metadata.chapterSubtitle ? (
+                      <p
+                        className={`text-sm italic text-neutral-600 max-w-2xl mx-auto font-serif ${
+                          editing ? 'cursor-text hover:ring-1 hover:ring-sky-300 rounded' : ''
+                        }`}
+                        style={{ color: theme.secondaryColor }}
+                        onClick={metaClick('chapterSubtitle')}
+                        title={editing ? 'Edit subtitle' : undefined}
+                      >
+                        {metadata.chapterSubtitle}
+                      </p>
+                    ) : editing ? (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          editing.onStartEditMeta('chapterSubtitle');
+                        }}
+                        className="no-print print:hidden text-[11px] font-sans text-neutral-400 hover:text-neutral-700 underline decoration-dotted cursor-pointer"
+                      >
+                        + Add subtitle
+                      </button>
+                    ) : null}
+
+                    {/* Top Epigraph / Quote */}
+                    {isTopEpigraph && renderEpigraphBody()}
+                  </header>
+                );
+              })()}
 
               {/* Main Content Flow for this page */}
               <div
-                className={`w-full flex-1 overflow-hidden ${
+                className={`w-full flex-1 ${
+                  editing ? 'overflow-visible' : 'overflow-hidden'
+                } ${
                   config.columnLayout === 'two-column'
                     ? 'columns-2 gap-7'
                     : config.columnLayout === 'margin-layout'
@@ -847,7 +1310,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   const globalIdx = isFirstPage ? idx : idx + 10;
                   return (
                     <React.Fragment key={block.id || idx}>
-                      {renderPreviewBlock(block, globalIdx)}
+                      {renderPageBlock(block, globalIdx)}
                     </React.Fragment>
                   );
                 })}
@@ -1072,13 +1535,6 @@ const McqQuestionCard: React.FC<{
   citationStyle?: CitationStyle;
   isMobileFluid?: boolean;
 }> = ({ block, theme, headingFont, citationStyle = 'superscript', isMobileFluid = false }) => {
-  const [selectedLetter, setSelectedLetter] = React.useState<string | null>(null);
-  const [showAnswer, setShowAnswer] = React.useState<boolean>(Boolean(block.showSolutionByDefault));
-
-  React.useEffect(() => {
-    setShowAnswer(Boolean(block.showSolutionByDefault));
-  }, [block.showSolutionByDefault]);
-
   const options = block.options || [];
   const hasAnswer = Boolean(block.correctAnswer || block.explanation || options.some((o) => o.isCorrect));
 
@@ -1114,18 +1570,12 @@ const McqQuestionCard: React.FC<{
         </div>
 
         {hasAnswer && (
-          <button
-            type="button"
-            onClick={() => setShowAnswer(!showAnswer)}
-            className="text-[10px] font-sans font-medium px-2 py-0.5 rounded transition-colors cursor-pointer border print:hidden"
-            style={{
-              backgroundColor: showAnswer ? `${theme.primaryColor}15` : 'transparent',
-              borderColor: `${theme.borderColor}`,
-              color: theme.primaryColor
-            }}
+          <span
+            className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded"
+            style={{ backgroundColor: `${theme.primaryColor}15`, color: theme.primaryColor }}
           >
-            {showAnswer ? 'Hide Solution' : 'Check Solution'}
-          </button>
+            Answer key
+          </span>
         )}
       </div>
 
@@ -1140,61 +1590,36 @@ const McqQuestionCard: React.FC<{
       {/* Options List */}
       <div className="space-y-1.5 font-sans">
         {options.map((opt) => {
-          const isSelected = selectedLetter === opt.letter;
           const isCorrect = Boolean(
             opt.isCorrect ||
               (block.correctAnswer && block.correctAnswer.toUpperCase() === opt.letter.toUpperCase())
           );
 
-          let optionStyle: React.CSSProperties = {
-            backgroundColor: `${theme.bgColor}`,
-            borderColor: `${theme.borderColor}80`,
-            color: '#262626'
-          };
-          let badgeStyle: React.CSSProperties = {
-            backgroundColor: `${theme.borderColor}50`,
-            color: theme.primaryColor
-          };
-
-          if (showAnswer) {
-            if (isCorrect) {
-              optionStyle = {
+          const optionStyle: React.CSSProperties = isCorrect
+            ? {
                 backgroundColor: '#ecfdf5',
                 borderColor: '#10b981',
                 color: '#064e3b'
+              }
+            : {
+                backgroundColor: `${theme.bgColor}`,
+                borderColor: `${theme.borderColor}80`,
+                color: '#262626'
               };
-              badgeStyle = {
+          const badgeStyle: React.CSSProperties = isCorrect
+            ? {
                 backgroundColor: '#10b981',
                 color: '#ffffff'
+              }
+            : {
+                backgroundColor: `${theme.borderColor}50`,
+                color: theme.primaryColor
               };
-            } else if (isSelected && !isCorrect) {
-              optionStyle = {
-                backgroundColor: '#fff1f2',
-                borderColor: '#f43f5e',
-                color: '#881337'
-              };
-              badgeStyle = {
-                backgroundColor: '#f43f5e',
-                color: '#ffffff'
-              };
-            }
-          } else if (isSelected) {
-            optionStyle = {
-              backgroundColor: `${theme.badgeBg}`,
-              borderColor: theme.primaryColor,
-              color: theme.primaryColor
-            };
-            badgeStyle = {
-              backgroundColor: theme.primaryColor,
-              color: '#ffffff'
-            };
-          }
 
           return (
             <div
               key={opt.letter}
-              onClick={() => setSelectedLetter(opt.letter)}
-              className="flex items-start gap-2.5 p-2 rounded-sm border cursor-pointer transition-all hover:brightness-98 select-none"
+              className="flex items-start gap-2.5 p-2 rounded-sm border"
               style={optionStyle}
             >
               <div
@@ -1206,7 +1631,7 @@ const McqQuestionCard: React.FC<{
               <div className={`flex-1 ${isMobileFluid ? 'text-[11.5px] sm:text-[12px]' : 'text-[12px]'} leading-relaxed pt-0.5`}>
                 {renderRichText(opt.text, theme, citationStyle)}
               </div>
-              {showAnswer && isCorrect && (
+              {isCorrect && (
                 <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-700 bg-emerald-100 px-1.5 py-0.5 rounded shrink-0 flex items-center gap-1">
                   <Check className="w-3 h-3" /> Correct
                 </span>
@@ -1216,12 +1641,10 @@ const McqQuestionCard: React.FC<{
         })}
       </div>
 
-      {/* Answer & Explanation Box */}
-      {(showAnswer || block.explanation) && (
+      {/* Answer & Explanation Box: always part of the page, so preview and PDF carry the same words */}
+      {hasAnswer && (
         <div
-          className={`mt-3 p-2.5 rounded-sm border text-[11px] leading-relaxed ${
-            showAnswer ? 'block' : 'hidden print:block'
-          }`}
+          className="mt-3 p-2.5 rounded-sm border text-[11px] leading-relaxed block"
           style={{
             backgroundColor: `${theme.badgeBg}80`,
             borderColor: `${theme.borderColor}`
@@ -1534,39 +1957,7 @@ const MatchingQuestionCard: React.FC<{
     explanation
   } = matchingData;
 
-  const [activeLeftId, setActiveLeftId] = React.useState<string | null>(null);
-  const [userMatches, setUserMatches] = React.useState<Record<string, string>>({});
-  const [showSolution, setShowSolution] = React.useState<boolean>(false);
-
-  const handleLeftClick = (id: string) => {
-    if (showSolution) return;
-    setActiveLeftId((prev) => (prev === id ? null : id));
-  };
-
-  const handleRightClick = (rightId: string) => {
-    if (showSolution) return;
-    if (activeLeftId) {
-      setUserMatches((prev) => ({
-        ...prev,
-        [activeLeftId]: rightId
-      }));
-      setActiveLeftId(null);
-    }
-  };
-
-  const handleReset = () => {
-    setUserMatches({});
-    setShowSolution(false);
-    setActiveLeftId(null);
-  };
-
-  const correctLookup = useMemo(() => {
-    const map: Record<string, string> = {};
-    for (const sol of solutions) {
-      map[sol.leftId] = sol.rightId;
-    }
-    return map;
-  }, [solutions]);
+  const hasSolution = solutions.length > 0 || Boolean(explanation);
 
   return (
     <div
@@ -1599,32 +1990,14 @@ const MatchingQuestionCard: React.FC<{
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5 print:hidden">
-          {Object.keys(userMatches).length > 0 && (
-            <button
-              type="button"
-              onClick={handleReset}
-              className="text-[10px] font-sans font-medium px-2 py-0.5 rounded border border-neutral-300 bg-white hover:bg-neutral-100 transition-colors cursor-pointer text-neutral-600 flex items-center gap-1"
-              title="Reset match connections"
-            >
-              <RotateCcw className="w-2.5 h-2.5" /> Reset
-            </button>
-          )}
-          {solutions.length > 0 && (
-            <button
-              type="button"
-              onClick={() => setShowSolution(!showSolution)}
-              className="text-[10px] font-sans font-medium px-2 py-0.5 rounded transition-colors cursor-pointer border"
-              style={{
-                backgroundColor: showSolution ? theme.primaryColor : '#ffffff',
-                color: showSolution ? '#ffffff' : theme.primaryColor,
-                borderColor: `${theme.primaryColor}80`
-              }}
-            >
-              {showSolution ? 'Hide Solutions' : 'Reveal Solutions'}
-            </button>
-          )}
-        </div>
+        {hasSolution && (
+          <span
+            className="text-[10px] font-mono font-bold uppercase tracking-wider px-2 py-0.5 rounded"
+            style={{ backgroundColor: `${theme.primaryColor}15`, color: theme.primaryColor }}
+          >
+            Answer key
+          </span>
+        )}
       </div>
 
       {/* Instruction */}
@@ -1637,7 +2010,7 @@ const MatchingQuestionCard: React.FC<{
         </div>
       )}
 
-      {/* Two Column Matching Layout */}
+      {/* Two Column Matching Layout (static page content) */}
       <div className={`grid ${isMobileFluid ? 'grid-cols-1 md:grid-cols-2' : 'grid-cols-2'} gap-3 mb-3`}>
         {/* Left Column (Items / Premises) */}
         <div className="space-y-2">
@@ -1649,51 +2022,22 @@ const MatchingQuestionCard: React.FC<{
           </div>
           <div className="space-y-1.5">
             {leftItems.map((item) => {
-              const matchedRightId = userMatches[item.id];
-              const isSelected = activeLeftId === item.id;
-              const expectedRightId = correctLookup[item.id];
-              const isCorrect = showSolution && matchedRightId && matchedRightId === expectedRightId;
-              const isIncorrect = showSolution && matchedRightId && matchedRightId !== expectedRightId;
-
-              let cardBg = '#ffffff';
-              let cardBorder = `${theme.borderColor}70`;
-              let badgeBg = `${theme.borderColor}50`;
-              let badgeColor = theme.primaryColor;
-
-              if (isCorrect) {
-                cardBg = '#ecfdf5';
-                cardBorder = '#10b981';
-              } else if (isIncorrect) {
-                cardBg = '#fff1f2';
-                cardBorder = '#f43f5e';
-              } else if (isSelected) {
-                cardBg = `${theme.badgeBg}`;
-                cardBorder = theme.primaryColor;
-                badgeBg = theme.primaryColor;
-                badgeColor = '#ffffff';
-              } else if (matchedRightId) {
-                cardBg = '#f8fafc';
-                cardBorder = `${theme.primaryColor}80`;
-              }
-
+              const sol = solutions.find((s) => s.leftId === item.id);
               return (
                 <div
                   key={item.id}
-                  onClick={() => handleLeftClick(item.id)}
-                  className={`flex items-start justify-between gap-2 p-2 rounded-sm border cursor-pointer select-none transition-all ${
-                    isSelected ? 'ring-2 ring-offset-1' : 'hover:border-neutral-400'
-                  }`}
+                  className="flex items-start justify-between gap-2 p-2 rounded-sm border"
                   style={{
-                    backgroundColor: cardBg,
-                    borderColor: cardBorder
+                    backgroundColor: '#ffffff',
+                    borderColor: `${theme.borderColor}70`
                   }}
                 >
                   <div className="flex items-start gap-2 flex-1">
                     <span
                       className="w-5 h-5 rounded-full flex items-center justify-center font-mono font-bold text-[10.5px] shrink-0 mt-0.5"
                       style={{
-                        backgroundColor: badgeBg,
-                        color: badgeColor
+                        backgroundColor: `${theme.borderColor}50`,
+                        color: theme.primaryColor
                       }}
                     >
                       {item.id}
@@ -1703,17 +2047,10 @@ const MatchingQuestionCard: React.FC<{
                     </span>
                   </div>
 
-                  {matchedRightId && (
+                  {sol && (
                     <div className="shrink-0 flex items-center gap-1 font-mono font-bold text-[10px] px-1.5 py-0.5 rounded bg-neutral-200 text-neutral-800">
                       <span>➔</span>
-                      <span>{matchedRightId}</span>
-                      {showSolution && (
-                        isCorrect ? (
-                          <Check className="w-3 h-3 text-emerald-600 ml-0.5" />
-                        ) : (
-                          <X className="w-3 h-3 text-rose-600 ml-0.5" />
-                        )
-                      )}
+                      <span>{sol.rightId}</span>
                     </div>
                   )}
                 </div>
@@ -1732,23 +2069,15 @@ const MatchingQuestionCard: React.FC<{
           </div>
           <div className="space-y-1.5">
             {rightItems.map((item) => {
-              const linkedLeftIds = Object.entries(userMatches)
-                .filter(([_, rId]) => rId === item.id)
-                .map(([lId]) => lId);
-
-              const isTargetActive = Boolean(activeLeftId);
-
+              const linkedLeftIds = solutions
+                .filter((s) => s.rightId === item.id)
+                .map((s) => s.leftId);
               return (
                 <div
                   key={item.id}
-                  onClick={() => handleRightClick(item.id)}
-                  className={`flex items-start justify-between gap-2 p-2 rounded-sm border cursor-pointer select-none transition-all ${
-                    isTargetActive
-                      ? 'hover:bg-amber-50 hover:border-amber-400'
-                      : 'hover:border-neutral-400'
-                  }`}
+                  className="flex items-start justify-between gap-2 p-2 rounded-sm border"
                   style={{
-                    backgroundColor: linkedLeftIds.length > 0 ? '#f8fafc' : '#ffffff',
+                    backgroundColor: '#ffffff',
                     borderColor:
                       linkedLeftIds.length > 0
                         ? `${theme.primaryColor}80`
@@ -1759,8 +2088,9 @@ const MatchingQuestionCard: React.FC<{
                     <span
                       className="w-5 h-5 rounded-full flex items-center justify-center font-mono font-bold text-[10.5px] shrink-0 mt-0.5"
                       style={{
-                        backgroundColor: `${theme.borderColor}50`,
-                        color: theme.primaryColor
+                        backgroundColor:
+                          linkedLeftIds.length > 0 ? theme.primaryColor : `${theme.borderColor}50`,
+                        color: linkedLeftIds.length > 0 ? '#ffffff' : theme.primaryColor
                       }}
                     >
                       {item.id}
@@ -1783,8 +2113,8 @@ const MatchingQuestionCard: React.FC<{
         </div>
       </div>
 
-      {/* Solution Key Grid & Explanations */}
-      {(showSolution || Object.keys(userMatches).length === leftItems.length) && (
+      {/* Solution Key & Pedagogical Analysis: always part of the page so preview and PDF carry the same words */}
+      {hasSolution && (
         <div
           className="mt-3 p-2.5 rounded border text-[11px] leading-relaxed bg-white/80"
           style={{ borderColor: `${theme.borderColor}80` }}
@@ -1794,20 +2124,22 @@ const MatchingQuestionCard: React.FC<{
             <span>Master Association Key</span>
           </div>
 
-          <div className="flex flex-wrap gap-2 my-1.5 font-mono text-[11px]">
-            {solutions.map((sol, sIdx) => {
-              return (
-                <div
-                  key={sIdx}
-                  className="px-2 py-0.5 rounded bg-neutral-100 border border-neutral-300 text-neutral-800 font-bold flex items-center gap-1"
-                >
-                  <span className="text-neutral-900">{sol.leftId}</span>
-                  <ArrowRight className="w-2.5 h-2.5 text-neutral-500" />
-                  <span style={{ color: theme.primaryColor }}>{sol.rightId}</span>
-                </div>
-              );
-            })}
-          </div>
+          {solutions.length > 0 && (
+            <div className="flex flex-wrap gap-2 my-1.5 font-mono text-[11px]">
+              {solutions.map((sol, sIdx) => {
+                return (
+                  <div
+                    key={sIdx}
+                    className="px-2 py-0.5 rounded bg-neutral-100 border border-neutral-300 text-neutral-800 font-bold flex items-center gap-1"
+                  >
+                    <span className="text-neutral-900">{sol.leftId}</span>
+                    <ArrowRight className="w-2.5 h-2.5 text-neutral-500" />
+                    <span style={{ color: theme.primaryColor }}>{sol.rightId}</span>
+                  </div>
+                );
+              })}
+            </div>
+          )}
 
           {explanation && (
             <div className="mt-2 text-[11px] text-neutral-600 font-serif italic border-t pt-1.5 border-neutral-200">
@@ -2853,16 +3185,26 @@ function renderBlock(
 
     case 'callout': {
       const calloutType = block.calloutType || 'note';
-      const style = theme.calloutStyles[calloutType] || theme.calloutStyles['note'];
-      const IconComponent = CALLOUT_ICONS[calloutType] || Info;
+      const styleKey = block.calloutStyleId || calloutType;
+      const style =
+        docStyle.calloutStyles[styleKey] ||
+        docStyle.calloutStyles[calloutType] ||
+        docStyle.calloutStyles['note'];
+      const IconComponent =
+        (style?.icon && CALLOUT_ICON_BY_NAME[style.icon]) ||
+        CALLOUT_ICONS[calloutType] ||
+        Info;
       const isSoWhat = calloutType === 'so-what';
+      const calloutBg = style?.bg || theme.cardBgColor;
+      const calloutBorder = style?.border || theme.primaryColor;
+      const calloutTitle = style?.titleColor || theme.primaryColor;
 
       return (
         <aside
           className={`my-3.5 p-3.5 rounded-sm border-l-4 shadow-3xs ${fontSizeClass} [break-inside:avoid]`}
           style={{
-            backgroundColor: isSoWhat ? '#fffbe8' : style?.bg || theme.cardBgColor,
-            borderLeftColor: isSoWhat ? '#ea580c' : style?.border || theme.primaryColor,
+            backgroundColor: calloutBg,
+            borderLeftColor: calloutBorder,
             borderTop: `1px solid ${theme.borderColor}30`,
             borderRight: `1px solid ${theme.borderColor}30`,
             borderBottom: `1px solid ${theme.borderColor}30`
@@ -2872,13 +3214,13 @@ function renderBlock(
           <div className="flex items-center gap-1.5 mb-1.5">
             <IconComponent
               className="w-3.5 h-3.5 shrink-0"
-              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+              style={{ color: calloutTitle }}
             />
             <span
               className="text-[11px] font-extrabold uppercase tracking-wider font-sans"
-              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+              style={{ color: calloutTitle }}
             >
-              {block.title || (isSoWhat ? 'THE "SO WHAT?" FACTOR' : calloutType.replace('-', ' '))}
+              {block.title || calloutType.replace(/-/g, ' ')}
             </span>
           </div>
 
@@ -2896,7 +3238,7 @@ function renderBlock(
                           <div key={lIdx} className="flex items-start gap-2 leading-relaxed pl-0.5">
                             <span
                               className="shrink-0 mt-0.5 select-none font-sans font-bold text-[0.95em]"
-                              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+                              style={{ color: calloutTitle }}
                             >
                               •
                             </span>
@@ -2912,7 +3254,7 @@ function renderBlock(
                           <div key={lIdx} className="flex items-start gap-2 leading-relaxed pl-0.5">
                             <span
                               className="shrink-0 mt-0.5 select-none font-sans font-semibold text-[0.9em]"
-                              style={{ color: isSoWhat ? '#c2410c' : style?.titleColor || theme.primaryColor }}
+                              style={{ color: calloutTitle }}
                             >
                               {ordMatch[1].replace(/\\/g, '')}
                             </span>

@@ -149,7 +149,43 @@ export type BlockTypeChoice =
   | 'heading-2'
   | 'heading-3'
   | 'quote'
-  | `callout:${CalloutType}`;
+  | `callout:${CalloutType}`
+  /** A specific box style: a built-in CalloutType or `custom:<id>`. */
+  | `box:${string}`;
+
+/** Partial content changes keyed by the parser's stable block id (`blk-N`). */
+export type BlockEditMap = Record<string, Partial<ParsedBlock>>;
+
+export interface CalloutColorSet {
+  bg?: string;
+  border?: string;
+  titleColor?: string;
+}
+
+/** User settings for one built-in callout type. */
+export interface BuiltinBoxSetting {
+  enabled?: boolean;
+  title?: string;
+  triggers?: string[];
+  colors?: CalloutColorSet;
+}
+
+/** A user-created callout box: own title, triggers and colours, built on a built-in look. */
+export interface CustomCalloutBox {
+  id: string;
+  title: string;
+  triggers: string[];
+  baseType: CalloutType;
+  icon?: string;
+  colors?: CalloutColorSet;
+}
+
+export interface BoxSettings {
+  /** When true, any short `Label:` line that is not a reserved structure word becomes a Note-style box. */
+  autoBoxLabels?: boolean;
+  builtin?: Partial<Record<CalloutType, BuiltinBoxSetting>>;
+  custom?: CustomCalloutBox[];
+}
 
 export type BlockOverrideMap = Record<string, BlockTypeChoice>;
 
@@ -179,6 +215,8 @@ export interface ParsedBlock {
   userOverride?: boolean;
   sourceId?: string;
   sourceItemOffset?: number;
+  /** Synthetic blocks created by "Add block" stay in the layout even while still empty. */
+  keepEmpty?: boolean;
   measuredHeightOverride?: number;
   type: BlockType;
   rawText: string;
@@ -192,6 +230,8 @@ export interface ParsedBlock {
   nestedListItems?: NestedListItem[];
   startIndex?: number;
   calloutType?: CalloutType;
+  /** Built-in type id or `custom:<id>`; picks the resolved callout style. */
+  calloutStyleId?: string;
   author?: string;
   source?: string;
   isFirstParagraph?: boolean;
@@ -270,6 +310,8 @@ export interface PageMarginMm {
 
 export interface StyleOverrides {
   colors?: StyleColors;
+  /** Per-callout-type overrides (higher priority than the all-box colours in `colors`). */
+  callouts?: Partial<Record<CalloutType, CalloutColorSet>>;
   bodyFont?: FontPairId;
   headingFont?: FontPairId;
   bodyFontSize?: number;
@@ -308,6 +350,7 @@ export interface SavedStylePreset {
     | 'textAlignment'
     | 'showDecorators'
     | 'styleOverrides'
+    | 'boxes'
   >;
 }
 
@@ -329,6 +372,8 @@ export interface TextbookConfig {
   tableStyle?: TableStyle;
   citationStyle?: CitationStyle;
   styleOverrides?: StyleOverrides;
+  /** Callout box behaviour and per-box settings. */
+  boxes?: BoxSettings;
 }
 
 export interface ThemeDefinition {

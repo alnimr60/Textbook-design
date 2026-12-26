@@ -1,0 +1,27 @@
+CHAPTER 12
+THE MECHANICS OF MONETARY POLICY
+Central Banking, Interest Rate Transmission, and Liquidity Traps
+
+> "Money is a machine for doing quickly and commodiously what would be done, though less quickly and commodiously, without it."
+> — John Stuart Mill, Principles of Political Economy
+
+LEAD: Modern macroeconomic stability hinges upon the ability of central banking authorities to influence systemic aggregate demand, price stability, and credit allocation through nominal interest rate corridors and quantitative balance sheet steering.
+
+4.1 The Central Bank Balance Sheet and the Policy Corridor
+Central banks govern financial conditions primarily by fixing an overnight interbank lending target rate—such as the **Federal Funds Rate** in the United States or the **Main Refinancing Rate** in the Eurozone.
+
+FORMULA: The Taylor Rule | i_t = r^* + \pi_t + 0.5(\pi_t - \pi^*) + 0.5(y_t - \bar{y}) | Prescriptive rule specifying nominal policy rate adjustments based on inflation and output deviations
+
+STAT: 2.0% | Annualized core inflation benchmark targeted by major global central banking frameworks
+
+STEP: 01 | Policy Rate Adjustment | Target overnight interbank borrowing rate is modified by open market operations.
+STEP: 02 | Term Structure Repricing | Yield curve shifts across commercial paper, sovereign bonds, and bank credit facilities.
+STEP: 03 | Real Economy Demand Shift | Consumption and corporate capital expenditure respond via the cost of capital.
+
+PULLQUOTE: "Central banking is neither pure science nor arbitrary art, but the deliberate stewardship of collective expectations." — Paul Volcker
+
+DEFINITION: Liquidity Trap: A macroeconomic state in which nominal interest rates reach the zero lower bound, rendering conventional monetary easing ineffective as private actors choose to hold cash rather than invest in capital assets.
+
+WARNING: The Zero Lower Bound: When policy rates touch zero percent, traditional rate cuts cannot stimulate further demand. In this scenario, central banks must pivot toward balance sheet expansion (Quantitative Easing) and forward guidance to avoid deflationary spirals.
+
+KEY TAKEAWAY: The Dual Mandate Tension: Central banking involves an inherent macroeconomic trade-off: suppressing inflation requires restrictive financial conditions that risk slowing growth, while supporting employment risks inflating asset bubbles and destabilizing consumer price expectations.

@@ -89,9 +89,10 @@ export function estimateBlockHeight(
       if (options.length === 0) optionsHeight = 4 * 28;
 
       let expHeight = 0;
-      if (block.explanation && block.showSolutionByDefault) {
-        const expLines = Math.max(1, Math.ceil(block.explanation.length / (charsPerLine - 6)));
-        expHeight = 36 + expLines * lineMultiplier;
+      if (block.explanation || block.correctAnswer) {
+        const expLen = (block.explanation || '').length;
+        const expLines = expLen > 0 ? Math.max(1, Math.ceil(expLen / (charsPerLine - 6))) : 0;
+        expHeight = 34 + expLines * lineMultiplier;
       }
 
       return 46 + stemLines * lineMultiplier + optionsHeight + expHeight;
@@ -160,8 +161,9 @@ export function estimateBlockHeight(
         const expLines = Math.max(1, Math.ceil(block.matchingData.explanation.length / (charsPerLine - 6)));
         expHeight = 30 + expLines * lineMultiplier;
       }
+      const keyHeight = (block.matchingData?.solutions?.length || 0) > 0 ? 30 : 0;
 
-      return 48 + instLines * lineMultiplier + itemsHeight + expHeight;
+      return 48 + instLines * lineMultiplier + itemsHeight + expHeight + keyHeight;
     }
 
     case 'callout': {
@@ -617,10 +619,10 @@ export function paginateBlocks(
   const validBlocks = blocks.filter((b) => {
     if (!b) return false;
     if (b.type === 'paragraph' || b.type === 'lead-paragraph' || b.type === 'quote') {
-      return Boolean((b.rawText || '').trim());
+      return Boolean((b.rawText || '').trim()) || Boolean(b.keepEmpty);
     }
     if (b.type === 'heading-1' || b.type === 'heading-2' || b.type === 'heading-3') {
-      return Boolean((b.rawText || '').trim());
+      return Boolean((b.rawText || '').trim()) || Boolean(b.keepEmpty);
     }
     if (b.type === 'callout') {
       return Boolean((b.rawText || '').trim() || (b.title || '').trim());

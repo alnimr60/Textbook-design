@@ -1,5 +1,6 @@
 import type { CSSProperties } from 'react';
 import {
+  BoxSettings,
   CalloutType,
   FontPairId,
   HeadingStyleOverride,
@@ -26,6 +27,25 @@ export const CALLOUT_TYPES: CalloutType[] = [
   'summary',
   'so-what'
 ];
+
+export interface ResolvedCalloutStyle {
+  bg: string;
+  border: string;
+  titleColor: string;
+  icon: string;
+}
+
+export const DEFAULT_CALLOUT_ICONS: Record<CalloutType, string> = {
+  note: 'Info',
+  definition: 'BookOpen',
+  'key-takeaway': 'CheckCircle2',
+  example: 'Lightbulb',
+  'case-study': 'FileText',
+  warning: 'AlertTriangle',
+  theorem: 'Compass',
+  summary: 'ListOrdered',
+  'so-what': 'Sparkles'
+};
 
 export const DEFAULT_PAGE_MARGIN_MM: PageMarginMm = {
   top: 12.7,
@@ -123,6 +143,8 @@ export interface ResolvedDocumentStyle {
   header: ResolvedRunningBar;
   footer: ResolvedRunningBar;
   watermark: WatermarkStyle;
+  /** Styles keyed by built-in callout type and by `custom:<id>` for user boxes. */
+  calloutStyles: Record<string, ResolvedCalloutStyle>;
 }
 
 export function getFontPair(id: FontPairId | undefined) {
@@ -187,7 +209,9 @@ export function resolveDocumentStyle(config: TextbookConfig): ResolvedDocumentSt
     : undefined;
   const pageBg = c.pageBg || toneBg || baseTheme.bgColor;
 
-  const calloutStyles: ThemeDefinition['calloutStyles'] = {};
+  // Start from each theme's per-type palette, then apply all-box and per-box colours.
+  const resolvedCallouts: Record<string, ResolvedCalloutStyle> = {};
+  const builtinCalloutColors = overrides.callouts || {};
   for (const type of CALLOUT_TYPES) {
     const baseCallout = baseTheme.calloutStyles?.[type];
     const fallbackCallout = baseTheme.calloutStyles?.['note'];
@@ -195,14 +219,34 @@ export function resolveDocumentStyle(config: TextbookConfig): ResolvedDocumentSt
       bg: baseTheme.cardBgColor,
       border: baseTheme.primaryColor,
       titleColor: baseTheme.primaryColor,
-      icon: ''
+      icon: DEFAULT_CALLOUT_ICONS[type]
     };
-    calloutStyles[type] = {
-      ...source,
-      bg: c.calloutBg ?? source.bg,
-      border: c.calloutBorder ?? source.border,
-      titleColor: c.calloutTitle ?? source.titleColor
+    const boxColor = builtinCalloutColors[type] || {};
+    const boxSettingColor = config.boxes?.builtin?.[type]?.colors || {};
+    resolvedCallouts[type] = {
+      bg: boxSettingColor.bg || boxColor.bg || c.calloutBg || source.bg,
+      border: boxSettingColor.border || boxColor.border || c.calloutBorder || source.border,
+      titleColor: boxSettingColor.titleColor || boxColor.titleColor || c.calloutTitle || source.titleColor,
+      icon: source.icon || DEFAULT_CALLOUT_ICONS[type]
     };
+  }
+
+  // Custom boxes inherit the resolved look of their base type, then their own colours.
+  for (const custom of config.boxes?.custom || []) {
+    if (!custom || !custom.id) continue;
+    const base = resolvedCallouts[custom.baseType] || resolvedCallouts.note;
+    const colors = custom.colors || {};
+    resolvedCallouts[`custom:${custom.id}`] = {
+      bg: colors.bg || base.bg,
+      border: colors.border || base.border,
+      titleColor: colors.titleColor || base.titleColor,
+      icon: custom.icon || base.icon
+    };
+  }
+
+  const calloutStyles: ThemeDefinition['calloutStyles'] = {};
+  for (const type of CALLOUT_TYPES) {
+    calloutStyles[type] = resolvedCallouts[type];
   }
 
   const theme: ThemeDefinition = {
@@ -217,6 +261,9 @@ export function resolveDocumentStyle(config: TextbookConfig): ResolvedDocumentSt
     badgeText: c.badgeText || baseTheme.badgeText,
     calloutStyles
   };
+
+  // Per-type callouts can be addressed by custom id as well as built-in type.
+  const allCalloutStyles: Record<string, ResolvedCalloutStyle> = resolvedCallouts;
 
   const bodyFontSize = overrides.bodyFontSize ?? BODY_SIZE_BY_PRESET[config.fontSize] ?? 14;
   const bodyLineHeight =
@@ -321,7 +368,8 @@ export function resolveDocumentStyle(config: TextbookConfig): ResolvedDocumentSt
     heading3,
     header: resolveRunningBar(overrides.header, theme),
     footer: resolveRunningBar(overrides.footer, theme),
-    watermark
+    watermark,
+    calloutStyles: allCalloutStyles
   };
 }
 
@@ -359,5 +407,5 @@ export function headingToCss(style: ResolvedHeadingStyle): CSSProperties {
 
 /** Stable signature of all style overrides, used to invalidate layout measurements. */
 export function styleOverrideSignature(config: TextbookConfig): string {
-  return JSON.stringify(config.styleOverrides || {});
+  return JSON.stringify([config.styleOverrides || {}, config.boxes || {}]);
 }

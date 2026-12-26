@@ -11,7 +11,10 @@ import {
   Heading,
   Droplets,
   PanelTop,
-  FileText
+  FileText,
+  StickyNote,
+  Plus,
+  ArrowUpToLine
 } from 'lucide-react';
 import {
   TextbookConfig,
@@ -25,21 +28,45 @@ import {
   StyleColors,
   HeadingStyleOverride,
   SavedStylePreset,
-  RunningBarStyleOverride
+  RunningBarStyleOverride,
+  BoxSettings,
+  BuiltinBoxSetting,
+  CustomCalloutBox,
+  CalloutColorSet,
+  BlockTypeChoice,
+  CalloutType,
+  ParsedBlock
 } from '../types';
 import { THEMES, FONT_PAIRS, PAGE_SPECS, PAPER_TONES, TABLE_STYLES } from '../utils/themeData';
 import {
   DEFAULT_PAGE_MARGIN_MM,
   DEFAULT_WATERMARK,
   CALLOUT_TYPES,
-  resolveDocumentStyle
+  resolveDocumentStyle,
+  type ResolvedCalloutStyle
 } from '../utils/styleTokens';
+import {
+  BUILTIN_BOX_LABELS,
+  CALLOUT_TYPE_ORDER,
+  DEFAULT_BOX_TRIGGERS,
+  LEGACY_EXCLUDED_LABELS,
+  buildBoxMenu,
+  makeCustomBoxId,
+  resolveCalloutConfig
+} from '../utils/calloutRules';
 
-interface StyleDrawerModalProps {
-  isOpen: boolean;
-  onClose: () => void;
+export type DesignTab = 'theme' | 'page' | 'text' | 'headings' | 'boxes' | 'header';
+
+export interface DesignPanelProps {
   config: TextbookConfig;
   onChangeConfig: (newConfig: TextbookConfig) => void;
+  activeTab: DesignTab;
+  onActiveTabChange: (tab: DesignTab) => void;
+  /** Block currently selected on the page; its settings card is pinned at the top of the panel. */
+  selectedBlock?: ParsedBlock | null;
+  onApplySelectedType?: (choice: BlockTypeChoice) => void;
+  onEditSelected?: () => void;
+  onClearSelection?: () => void;
 }
 
 const THEME_DEFAULTS: Record<TextbookTheme, { fontFamily: TextbookConfig['fontFamily']; paperTone: PaperTone }> = {
@@ -63,14 +90,12 @@ const THEME_DEFAULTS: Record<TextbookTheme, { fontFamily: TextbookConfig['fontFa
 
 const PRESET_STORAGE_KEY = 'pixelhint:style-presets:v1';
 
-type InspectorTab = 'presets' | 'page' | 'text' | 'headings' | 'colours' | 'header';
-
-const TABS: Array<{ id: InspectorTab; label: string; icon: React.FC<{ className?: string }> }> = [
-  { id: 'presets', label: 'Themes', icon: Palette },
+const TABS: Array<{ id: DesignTab; label: string; icon: React.FC<{ className?: string }> }> = [
+  { id: 'theme', label: 'Theme', icon: Palette },
   { id: 'page', label: 'Page', icon: LayoutGrid },
   { id: 'text', label: 'Text', icon: Type },
   { id: 'headings', label: 'Headings', icon: Heading },
-  { id: 'colours', label: 'Colours', icon: Droplets },
+  { id: 'boxes', label: 'Boxes', icon: StickyNote },
   { id: 'header', label: 'Header', icon: PanelTop }
 ];
 
@@ -97,7 +122,8 @@ function pickPresetConfig(config: TextbookConfig): SavedStylePreset['config'] {
     enableSectionNumbers: config.enableSectionNumbers,
     textAlignment: config.textAlignment,
     showDecorators: config.showDecorators,
-    styleOverrides: config.styleOverrides
+    styleOverrides: config.styleOverrides,
+    boxes: config.boxes
   };
 }
 
@@ -345,23 +371,418 @@ const HeadingEditor: React.FC<{
   );
 };
 
-export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
-  isOpen,
-  onClose,
+const BoxColorRow: React.FC<{
+  colors: CalloutColorSet | undefined;
+  resolved: ResolvedCalloutStyle;
+  onChange: (patch: Partial<CalloutColorSet>) => void;
+  onReset: () => void;
+}> = ({ colors, resolved, onChange, onReset }) => {
+  const hasOverride = Boolean(colors && (colors.bg || colors.border || colors.titleColor));
+  const fields: Array<{ key: 'bg' | 'border' | 'titleColor'; label: string; fallback: string }> = [
+    { key: 'bg', label: 'Background', fallback: resolved.bg },
+    { key: 'border', label: 'Border', fallback: resolved.border },
+    { key: 'titleColor', label: 'Title & icon', fallback: resolved.titleColor }
+  ];
+  return (
+    <div className="rounded-lg border border-neutral-200 bg-neutral-50/60 p-2">
+      <div className="grid grid-cols-3 gap-2">
+        {fields.map((f) => (
+          <label key={f.key} className="flex flex-col gap-1 text-[10px] font-semibold text-neutral-500">
+            {f.label}
+            <span className="flex items-center gap-1">
+              <input
+                type="color"
+                value={normalizeHex(colors?.[f.key], f.fallback)}
+                onChange={(e) => onChange({ [f.key]: e.target.value } as Partial<CalloutColorSet>)}
+                className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5 shrink-0"
+                aria-label={`${f.label} colour`}
+              />
+              <span className="text-[9px] font-mono text-neutral-400 truncate">
+                {colors?.[f.key] ? colors[f.key]!.toUpperCase() : 'Theme'}
+              </span>
+            </span>
+          </label>
+        ))}
+      </div>
+      {hasOverride && (
+        <button
+          type="button"
+          onClick={onReset}
+          className="mt-2 text-[10px] font-semibold text-neutral-500 hover:text-neutral-900 underline decoration-dotted cursor-pointer"
+        >
+          Use theme colours again
+        </button>
+      )}
+    </div>
+  );
+};
+
+const BuiltinBoxCard: React.FC<{
+  type: CalloutType;
+  setting: BuiltinBoxSetting | undefined;
+  resolvedStyle: ResolvedCalloutStyle;
+  onUpdate: (patch: Partial<BuiltinBoxSetting>) => void;
+  onUpdateColors: (patch: Partial<CalloutColorSet>) => void;
+  onResetColors: () => void;
+}> = ({ type, setting, resolvedStyle, onUpdate, onUpdateColors, onResetColors }) => {
+  const isLegacy = type === 'so-what';
+  const triggerSet = setting?.triggers;
+  const enabled = setting?.enabled === false
+    ? false
+    : isLegacy
+    ? setting?.enabled === true || (triggerSet !== undefined && triggerSet.length > 0)
+    : true;
+  const [titleDraft, setTitleDraft] = useState(setting?.title || '');
+  const [triggerDraft, setTriggerDraft] = useState((triggerSet ?? DEFAULT_BOX_TRIGGERS[type]).join(', '));
+  const triggersKey = (triggerSet ?? DEFAULT_BOX_TRIGGERS[type]).join('\u0001');
+
+  useEffect(() => {
+    setTitleDraft(setting?.title || '');
+  }, [setting?.title]);
+
+  useEffect(() => {
+    setTriggerDraft(triggersKey.split('\u0001').join(', '));
+  }, [triggersKey]);
+
+  const commitTriggers = () => {
+    const list = triggerDraft
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (list.join('\u0001') !== triggersKey) onUpdate({ triggers: list });
+  };
+
+  const defaultTitle = BUILTIN_BOX_LABELS[type];
+  const triggerCount = (triggerSet ?? DEFAULT_BOX_TRIGGERS[type]).length;
+
+  return (
+    <div
+      className={`rounded-xl border p-3 space-y-2 transition-colors ${
+        enabled ? 'border-neutral-200 bg-white' : 'border-neutral-200 bg-neutral-50/70'
+      }`}
+      data-box-card={type}
+    >
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex items-center gap-2 cursor-pointer min-w-0">
+          <input
+            type="checkbox"
+            checked={enabled}
+            onChange={(e) => onUpdate({ enabled: e.target.checked })}
+            className="w-4 h-4 accent-neutral-900 cursor-pointer shrink-0"
+            aria-label={`Enable ${defaultTitle} box`}
+          />
+          <span className="text-xs font-bold text-neutral-900 truncate">{defaultTitle}</span>
+          {isLegacy && (
+            <span className="text-[9px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-500 shrink-0">
+              Optional
+            </span>
+          )}
+        </label>
+        <span className="text-[10px] text-neutral-400 shrink-0">{triggerCount} triggers</span>
+      </div>
+
+      {!enabled && (
+        <p className="text-[10px] text-neutral-500">
+          {isLegacy
+            ? 'Off by default. Switch it on to box lines like “So what?” or “THE “SO WHAT?” FACTOR: …”.'
+            : 'Off: these labels stay plain text (you can still apply this box by hand from a block’s type tag).'}
+        </p>
+      )}
+
+      <div className="space-y-1.5">
+        <label className="block">
+          <span className="text-[10px] font-semibold text-neutral-500">Title (blank = show the typed label)</span>
+          <input
+            type="text"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={() => {
+              const next = titleDraft.trim();
+              if (next !== (setting?.title || '')) onUpdate({ title: next || undefined });
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            }}
+            placeholder={defaultTitle}
+            className="mt-1 w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+          />
+        </label>
+        <label className="block">
+          <span className="text-[10px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
+          <input
+            type="text"
+            value={triggerDraft}
+            onChange={(e) => setTriggerDraft(e.target.value)}
+            onBlur={commitTriggers}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            }}
+            placeholder={DEFAULT_BOX_TRIGGERS[type].join(', ')}
+            className="mt-1 w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+          />
+        </label>
+      </div>
+
+      <BoxColorRow
+        colors={setting?.colors}
+        resolved={resolvedStyle}
+        onChange={onUpdateColors}
+        onReset={onResetColors}
+      />
+    </div>
+  );
+};
+
+const CustomBoxCard: React.FC<{
+  box: CustomCalloutBox;
+  resolvedStyle: ResolvedCalloutStyle;
+  onUpdate: (patch: Partial<CustomCalloutBox>) => void;
+  onUpdateColors: (patch: Partial<CalloutColorSet>) => void;
+  onResetColors: () => void;
+  onRemove: () => void;
+}> = ({ box, resolvedStyle, onUpdate, onUpdateColors, onResetColors, onRemove }) => {
+  const [titleDraft, setTitleDraft] = useState(box.title);
+  const [triggerDraft, setTriggerDraft] = useState(box.triggers.join(', '));
+  const triggersKey = box.triggers.join('\u0001');
+
+  useEffect(() => {
+    setTitleDraft(box.title);
+  }, [box.title]);
+
+  useEffect(() => {
+    setTriggerDraft(triggersKey.split('\u0001').join(', '));
+  }, [triggersKey]);
+
+  const commitTitle = () => {
+    const next = titleDraft.trim() || box.title;
+    if (next !== box.title) onUpdate({ title: next });
+  };
+
+  const commitTriggers = () => {
+    const list = triggerDraft
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    if (list.join('\u0001') !== triggersKey) onUpdate({ triggers: list.length > 0 ? list : [box.title] });
+  };
+
+  return (
+    <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2" data-custom-box-card={box.id}>
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Custom box</span>
+        <button
+          type="button"
+          onClick={onRemove}
+          title="Delete this custom box"
+          className="inline-flex items-center gap-1 text-[10px] font-semibold text-neutral-500 hover:text-rose-600 cursor-pointer"
+        >
+          <Trash2 className="w-3.5 h-3.5" /> Delete
+        </button>
+      </div>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block">
+          <span className="text-[10px] font-semibold text-neutral-500">Box title</span>
+          <input
+            type="text"
+            value={titleDraft}
+            onChange={(e) => setTitleDraft(e.target.value)}
+            onBlur={commitTitle}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+            }}
+            className="mt-1 w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+          />
+        </label>
+        <label className="block">
+          <span className="text-[10px] font-semibold text-neutral-500">Look (icon)</span>
+          <select
+            value={box.baseType}
+            onChange={(e) => onUpdate({ baseType: e.target.value as CalloutType })}
+            className="mt-1 w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500 cursor-pointer"
+          >
+            {CALLOUT_TYPE_ORDER.map((t) => (
+              <option key={t} value={t}>
+                {BUILTIN_BOX_LABELS[t]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <label className="block">
+        <span className="text-[10px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
+        <input
+          type="text"
+          value={triggerDraft}
+          onChange={(e) => setTriggerDraft(e.target.value)}
+          onBlur={commitTriggers}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.currentTarget as HTMLInputElement).blur();
+          }}
+          className="mt-1 w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+        />
+      </label>
+      <BoxColorRow
+        colors={box.colors}
+        resolved={resolvedStyle}
+        onChange={onUpdateColors}
+        onReset={onResetColors}
+      />
+    </div>
+  );
+};
+
+const AddCustomBoxForm: React.FC<{
+  onAdd: (draft: { title: string; triggers: string; baseType: CalloutType }) => void;
+}> = ({ onAdd }) => {
+  const [title, setTitle] = useState('');
+  const [triggers, setTriggers] = useState('');
+  const [baseType, setBaseType] = useState<CalloutType>('note');
+
+  const canAdd = title.trim().length > 0 || triggers.trim().length > 0;
+
+  const handleAdd = () => {
+    if (!canAdd) return;
+    onAdd({ title, triggers, baseType });
+    setTitle('');
+    setTriggers('');
+    setBaseType('note');
+  };
+
+  return (
+    <div className="rounded-xl border border-dashed border-neutral-300 p-3 space-y-2 bg-neutral-50/50">
+      <div className="text-[11px] font-bold text-neutral-700">Add your own box</div>
+      <div className="grid grid-cols-2 gap-2">
+        <input
+          type="text"
+          value={title}
+          onChange={(e) => setTitle(e.target.value)}
+          placeholder="Box title (e.g. Exam trap)"
+          className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+          aria-label="New box title"
+        />
+        <select
+          value={baseType}
+          onChange={(e) => setBaseType(e.target.value as CalloutType)}
+          className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500 cursor-pointer"
+          aria-label="New box look"
+        >
+          {CALLOUT_TYPE_ORDER.map((t) => (
+            <option key={t} value={t}>
+              {BUILTIN_BOX_LABELS[t]} look
+            </option>
+          ))}
+        </select>
+      </div>
+      <input
+        type="text"
+        value={triggers}
+        onChange={(e) => setTriggers(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter') handleAdd();
+        }}
+        placeholder="Trigger words, comma separated (e.g. exam trap, common trap)"
+        className="w-full text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+        aria-label="New box trigger words"
+      />
+      <button
+        type="button"
+        onClick={handleAdd}
+        disabled={!canAdd}
+        className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-neutral-900 text-white text-xs font-semibold hover:bg-neutral-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+      >
+        <Plus className="w-3.5 h-3.5" /> Add box
+      </button>
+      <p className="text-[10px] text-neutral-400">
+        The box appears in every block’s type menu and boxes matching lines that start with one of its trigger words.
+      </p>
+    </div>
+  );
+};
+
+function describeBlockKind(block: ParsedBlock): string {
+  switch (block.type) {
+    case 'callout': {
+      const title = (block.title || BUILTIN_BOX_LABELS[block.calloutType || 'note'] || 'Box').trim();
+      const base = block.calloutType || 'note';
+      const baseLabel = BUILTIN_BOX_LABELS[base] || 'Box';
+      return title.toUpperCase() === baseLabel.toUpperCase() ? `Box · ${baseLabel}` : `Box · ${title}`;
+    }
+    case 'paragraph':
+    case 'lead-paragraph':
+      return 'Paragraph';
+    case 'heading-1':
+      return 'Heading 1';
+    case 'heading-2':
+      return 'Heading 2';
+    case 'heading-3':
+      return 'Heading 3';
+    case 'quote':
+    case 'pullquote':
+      return 'Quote';
+    case 'list-unordered':
+      return 'Bulleted list';
+    case 'list-ordered':
+      return 'Numbered list';
+    case 'table':
+      return 'Table';
+    case 'question-mcq':
+      return 'Multiple-choice question';
+    case 'question-open':
+      return 'Open question';
+    case 'question-matching':
+      return 'Matching question';
+    default:
+      return block.type.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+  }
+}
+
+function describeBlockScope(block: ParsedBlock): string {
+  if (block.type === 'callout') {
+    const name = (block.title || BUILTIN_BOX_LABELS[block.calloutType || 'note'] || 'box').trim();
+    return `Type changes this block only. Colours in Boxes apply to every “${name}” box in this document.`;
+  }
+  if (block.type === 'heading-1' || block.type === 'heading-2' || block.type === 'heading-3') {
+    return 'Type changes this block only. Heading styles apply to every heading of that level.';
+  }
+  return 'Type changes this block only. Body text settings apply to the whole document.';
+}
+
+export const DesignPanel: React.FC<DesignPanelProps> = ({
   config,
-  onChangeConfig
+  onChangeConfig,
+  activeTab,
+  onActiveTabChange,
+  selectedBlock,
+  onApplySelectedType,
+  onEditSelected,
+  onClearSelection
 }) => {
-  const [activeTab, setActiveTab] = useState<InspectorTab>('presets');
   const [presets, setPresets] = useState<SavedStylePreset[]>([]);
   const [presetName, setPresetName] = useState('');
 
   useEffect(() => {
-    if (isOpen) setPresets(loadPresets());
-  }, [isOpen]);
+    setPresets(loadPresets());
+  }, []);
 
   const resolved = useMemo(() => resolveDocumentStyle(config), [config]);
 
-  if (!isOpen) return null;
+  // Selecting a block jumps the panel to the tab that controls its kind.
+  const selectedId = selectedBlock?.id || null;
+  useEffect(() => {
+    if (!selectedBlock) return;
+    if (selectedBlock.type === 'callout') onActiveTabChange('boxes');
+    else if (
+      selectedBlock.type === 'heading-1' ||
+      selectedBlock.type === 'heading-2' ||
+      selectedBlock.type === 'heading-3'
+    ) {
+      onActiveTabChange('headings');
+    } else {
+      onActiveTabChange('text');
+    }
+    // Re-run when the selected block changes kind, so re-typing a block lands on its new tab.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, selectedBlock?.type]);
 
   const currentTheme = resolved.theme;
   const overrides: StyleOverrides = config.styleOverrides || {};
@@ -402,7 +823,104 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
     updateOverrides({ watermark: { ...(overrides.watermark || {}), ...patch } });
   };
 
-  const resetAllOverrides = () => handleUpdate({ styleOverrides: {} });
+  const boxes: BoxSettings = config.boxes || {};
+  const builtinBoxes = boxes.builtin || {};
+  const customBoxes = boxes.custom || [];
+
+  const updateBoxes = (patch: Partial<BoxSettings>) => {
+    handleUpdate({ boxes: { ...boxes, ...patch } });
+  };
+
+  const updateBuiltinBox = (type: CalloutType, patch: Partial<BuiltinBoxSetting>) => {
+    updateBoxes({
+      builtin: {
+        ...builtinBoxes,
+        [type]: { ...(builtinBoxes[type] || {}), ...patch }
+      }
+    });
+  };
+
+  const updateBuiltinBoxColors = (type: CalloutType, patch: Partial<CalloutColorSet>) => {
+    updateBuiltinBox(type, {
+      colors: { ...(builtinBoxes[type]?.colors || {}), ...patch }
+    });
+  };
+
+  const resetBuiltinBoxColors = (type: CalloutType) => {
+    const next = { ...(builtinBoxes[type] || {}) };
+    delete next.colors;
+    updateBoxes({ builtin: { ...builtinBoxes, [type]: next } });
+  };
+
+  const updateCustomBox = (id: string, patch: Partial<CustomCalloutBox>) => {
+    updateBoxes({
+      custom: customBoxes.map((box) => (box.id === id ? { ...box, ...patch } : box))
+    });
+  };
+
+  const updateCustomBoxColors = (id: string, patch: Partial<CalloutColorSet>) => {
+    const box = customBoxes.find((b) => b.id === id);
+    if (!box) return;
+    updateCustomBox(id, { colors: { ...(box.colors || {}), ...patch } });
+  };
+
+  const resetCustomBoxColors = (id: string) => {
+    const box = customBoxes.find((b) => b.id === id);
+    if (!box) return;
+    const next = { ...box };
+    delete next.colors;
+    updateCustomBox(id, next);
+  };
+
+  const removeCustomBox = (id: string) => {
+    updateBoxes({ custom: customBoxes.filter((box) => box.id !== id) });
+  };
+
+  const addCustomBox = (draft: { title: string; triggers: string; baseType: CalloutType }) => {
+    const triggers = draft.triggers
+      .split(',')
+      .map((t) => t.trim())
+      .filter(Boolean);
+    const title = draft.title.trim() || triggers[0] || 'Custom box';
+    updateBoxes({
+      custom: [
+        ...customBoxes,
+        {
+          id: makeCustomBoxId(),
+          title,
+          triggers: triggers.length > 0 ? triggers : [title],
+          baseType: draft.baseType
+        }
+      ]
+    });
+  };
+
+  const hasBoxColorOverrides =
+    Object.values(builtinBoxes).some((b) => b?.colors && Object.values(b.colors).some(Boolean)) ||
+    customBoxes.some((b) => b.colors && Object.values(b.colors).some(Boolean));
+
+  /**
+   * Honest reset: clears visual overrides (colours, margins, heading tweaks, watermark,
+   * all-box colours) and per-box colours. Keeps theme, page size, orientation, and the
+   * user's box switches/titles/triggers/custom boxes.
+   */
+  const resetAllOverrides = () => {
+    const nextBuiltin: Partial<Record<CalloutType, BuiltinBoxSetting>> = {};
+    for (const key of Object.keys(builtinBoxes) as CalloutType[]) {
+      const copy = { ...(builtinBoxes[key] || {}) };
+      delete copy.colors;
+      nextBuiltin[key] = copy;
+    }
+    const nextCustom = customBoxes.map((box) => {
+      const copy = { ...box };
+      delete copy.colors;
+      return copy;
+    });
+    handleUpdate({
+      styleOverrides: {},
+      boxes: { ...boxes, builtin: nextBuiltin, custom: nextCustom }
+    });
+  };
 
   const handleSavePreset = () => {
     const name = presetName.trim() || `Preset ${presets.length + 1}`;
@@ -436,68 +954,99 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
     }
   };
 
+  const selectedTypeValue = selectedBlock
+    ? selectedBlock.type === 'callout'
+      ? `box:${selectedBlock.calloutStyleId || selectedBlock.calloutType || 'note'}`
+      : selectedBlock.type === 'lead-paragraph'
+      ? 'paragraph'
+      : selectedBlock.type
+    : '';
+  const blockMenu = buildBoxMenu(config.boxes);
+  const selectedKindLabel = selectedBlock ? describeBlockKind(selectedBlock) : '';
+  const selectedScopeHint = selectedBlock ? describeBlockScope(selectedBlock) : '';
+  const hasVisualOverrides = Object.keys(overrides).length > 0 || hasBoxColorOverrides;
+
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-start justify-center sm:justify-end p-0 sm:p-4 select-none pointer-events-none">
-      {/* Click-outside backdrop: Dimmed on mobile, invisible on PC so live preview stays visible */}
-      <div
-        className="fixed inset-0 bg-black/60 sm:bg-transparent backdrop-blur-xs sm:backdrop-blur-none transition-opacity animate-in fade-in duration-150 pointer-events-auto"
-        onClick={onClose}
-      />
+    <div className="flex flex-col h-full min-h-0 bg-white text-neutral-800 select-none">
+      {/* Tab Navigation */}
+      <div className="px-2.5 pt-2.5 pb-2 flex gap-1 border-b border-neutral-100 bg-neutral-50/70 shrink-0 overflow-x-auto">
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          const active = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => onActiveTabChange(tab.id)}
+              className={`flex-1 min-w-[52px] py-1.5 px-1.5 rounded-lg text-[10.5px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ${
+                active
+                  ? 'bg-white text-neutral-950 shadow-xs border border-neutral-200/80 font-bold'
+                  : 'text-neutral-500 hover:text-neutral-900 border border-transparent'
+              }`}
+            >
+              <Icon className="w-3.5 h-3.5" />
+              <span>{tab.label}</span>
+            </button>
+          );
+        })}
+      </div>
 
-      {/* Desktop Inspector / Mobile Sheet Container */}
-      <div
-        className="relative w-full sm:w-[450px] bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 max-h-[88vh] sm:max-h-[86vh] sm:mt-6 flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:slide-in-from-top-2 sm:zoom-in-95 duration-150 pointer-events-auto"
-        onClick={(e) => e.stopPropagation()}
-        onTouchStart={(e) => e.stopPropagation()}
-      >
-        {/* Header with Title and Done Button */}
-        <div className="px-5 pt-4 pb-3 border-b border-neutral-100 flex items-center justify-between bg-white shrink-0">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="w-3.5 h-3.5 rounded-full border border-black/15 shadow-2xs"
-              style={{ backgroundColor: currentTheme.primaryColor }}
-            />
-            <h2 className="font-bold text-base text-neutral-900 font-sans tracking-tight">
-              Design &amp; Typography
-            </h2>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-3 py-1 bg-neutral-900 text-white hover:bg-neutral-800 active:scale-95 text-xs font-semibold rounded-full cursor-pointer transition-all shadow-xs"
-          >
-            Done
-          </button>
-        </div>
-
-        {/* Tab Navigation */}
-        <div className="px-3 pt-2.5 pb-2 flex gap-1 border-b border-neutral-100 bg-neutral-50/70 shrink-0 overflow-x-auto">
-          {TABS.map((tab) => {
-            const Icon = tab.icon;
-            const active = activeTab === tab.id;
-            return (
+      {/* Scrollable Content Area */}
+      <div className="p-4 overflow-y-auto overscroll-contain flex-1 space-y-4 text-neutral-800">
+        {selectedBlock && (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2" data-selected-block-card>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700">
+                Selected block
+              </span>
               <button
-                key={tab.id}
                 type="button"
-                onClick={() => setActiveTab(tab.id)}
-                className={`flex-1 min-w-[62px] py-1.5 px-2 rounded-lg text-[11px] font-semibold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-1.5 transition-all cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-neutral-950 shadow-xs border border-neutral-200/80 font-bold'
-                    : 'text-neutral-500 hover:text-neutral-900 border border-transparent'
-                }`}
+                onClick={onClearSelection}
+                className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-sky-200 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
+                Whole document
               </button>
-            );
-          })}
-        </div>
+            </div>
+            <div className="text-sm font-bold text-neutral-900 truncate" title={selectedKindLabel}>
+              {selectedKindLabel}
+            </div>
+            <label className="block">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Type</span>
+              <select
+                value={selectedTypeValue}
+                onChange={(e) => onApplySelectedType?.(e.target.value as BlockTypeChoice)}
+                className="mt-1 w-full text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500 cursor-pointer"
+                aria-label="Change selected block type"
+              >
+                <optgroup label="Text">
+                  <option value="paragraph">Paragraph</option>
+                  <option value="heading-1">Heading 1</option>
+                  <option value="heading-2">Heading 2</option>
+                  <option value="heading-3">Heading 3</option>
+                  <option value="quote">Quote</option>
+                </optgroup>
+                <optgroup label="Boxes">
+                  {blockMenu.map((opt) => (
+                    <option key={opt.id} value={opt.id}>
+                      {opt.label}
+                    </option>
+                  ))}
+                </optgroup>
+              </select>
+            </label>
+            <button
+              type="button"
+              onClick={onEditSelected}
+              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-semibold hover:bg-neutral-800 cursor-pointer"
+            >
+              Edit on page
+            </button>
+            <p className="text-[10px] text-neutral-500 leading-snug">{selectedScopeHint}</p>
+          </div>
+        )}
 
-        {/* Scrollable Content Area */}
-        <div className="p-5 overflow-y-auto overscroll-contain flex-1 space-y-5 text-neutral-800">
-          {/* TAB: THEMES & PRESETS */}
-          {activeTab === 'presets' && (
+        {/* TAB: THEME */}
+        {activeTab === 'theme' && (
             <div className="space-y-5">
               <Section title={`Curated Themes (${Object.keys(THEMES).length})`}>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -592,15 +1141,39 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
                 )}
               </Section>
 
-              {overrides && Object.keys(overrides).length > 0 && (
+              {hasVisualOverrides && (
                 <button
                   type="button"
                   onClick={resetAllOverrides}
-                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-200 text-xs font-semibold text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 cursor-pointer"
+                  title="Clears colour, margin, heading, watermark and box-colour tweaks. Keeps theme, page size and orientation."
+                  className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl border border-neutral-200 text-xs font-semibold text-neutral-600 hover:text-neutral-900 hover:bg-neutral-50 cursor-pointer text-center"
                 >
-                  <RotateCcw className="w-3.5 h-3.5" /> Reset all visual overrides to theme defaults
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" /> Reset visual overrides (colours, margins, headings &amp; box colours)
                 </button>
               )}
+
+              <Section title="Core Palette">
+                <div className="rounded-xl border border-neutral-200 px-3 py-1 divide-y divide-neutral-100 bg-white">
+                  <ColorField label="Primary (headings, rules)" value={colors.primary} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ primary: v })} />
+                  <ColorField label="Secondary (accents)" value={colors.secondary} fallback={THEMES[config.theme].secondaryColor} onChange={(v) => updateColors({ secondary: v })} />
+                  <ColorField label="Accent" value={colors.accent} fallback={THEMES[config.theme].accentColor} onChange={(v) => updateColors({ accent: v })} />
+                  <ColorField label="Card background" value={colors.cardBg} fallback={THEMES[config.theme].cardBgColor} onChange={(v) => updateColors({ cardBg: v })} />
+                  <ColorField label="Borders & rules" value={colors.border} fallback={THEMES[config.theme].borderColor} onChange={(v) => updateColors({ border: v })} />
+                  <ColorField label="Badge background" value={colors.badgeBg} fallback={THEMES[config.theme].badgeBg} onChange={(v) => updateColors({ badgeBg: v })} />
+                  <ColorField label="Badge text" value={colors.badgeText} fallback={THEMES[config.theme].badgeText} onChange={(v) => updateColors({ badgeText: v })} />
+                </div>
+              </Section>
+
+              <Section title="All Boxes Fallback">
+                <div className="rounded-xl border border-neutral-200 px-3 py-1 divide-y divide-neutral-100 bg-white">
+                  <ColorField label="Box background" value={colors.calloutBg} fallback={THEMES[config.theme].cardBgColor} onChange={(v) => updateColors({ calloutBg: v })} />
+                  <ColorField label="Box border" value={colors.calloutBorder} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutBorder: v })} />
+                  <ColorField label="Box title & icon" value={colors.calloutTitle} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutTitle: v })} />
+                </div>
+                <p className="text-[10px] text-neutral-400 mt-1.5">
+                  Used by any box without its own colour. Per-box colours live in the Boxes tab.
+                </p>
+              </Section>
             </div>
           )}
 
@@ -730,18 +1303,24 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
                   <div>
                     <Label>Print columns</Label>
                     <div className="flex rounded-xl bg-neutral-100 p-1 border border-neutral-200">
-                      {(['single-column', 'two-column'] as const).map((col) => (
+                      {(
+                        [
+                          { id: 'single-column', label: '1 Col' },
+                          { id: 'two-column', label: '2 Col' },
+                          { id: 'margin-layout', label: 'Margin' }
+                        ] as const
+                      ).map((col) => (
                         <button
-                          key={col}
+                          key={col.id}
                           type="button"
-                          onClick={() => handleUpdate({ columnLayout: col })}
+                          onClick={() => handleUpdate({ columnLayout: col.id })}
                           className={`flex-1 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
-                            config.columnLayout === col
+                            config.columnLayout === col.id
                               ? 'bg-white text-neutral-950 shadow-xs font-bold'
                               : 'text-neutral-500 hover:text-neutral-900'
                           }`}
                         >
-                          {col === 'single-column' ? '1 Column' : '2 Column'}
+                          {col.label}
                         </button>
                       ))}
                     </div>
@@ -810,6 +1389,72 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
                     checked={config.showDecorators}
                     onChange={(v) => handleUpdate({ showDecorators: v })}
                   />
+                </div>
+              </Section>
+
+              <Section title="Text Watermark">
+                <div className="space-y-2">
+                  <ToggleRow
+                    label="Enable watermark"
+                    hint="Printed on every page and included in the PDF"
+                    checked={watermark.enabled}
+                    onChange={(v) => updateWatermark({ enabled: v })}
+                  />
+                  <input
+                    type="text"
+                    value={watermark.text}
+                    onChange={(e) => updateWatermark({ text: e.target.value })}
+                    placeholder="DRAFT"
+                    className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+                  />
+                  <div className="grid grid-cols-3 gap-2">
+                    <NumberField
+                      label="Size"
+                      value={watermark.size}
+                      min={18}
+                      max={220}
+                      step={2}
+                      unit="px"
+                      onChange={(v) => updateWatermark({ size: v })}
+                    />
+                    <NumberField
+                      label="Opacity"
+                      value={watermark.opacity}
+                      min={0.02}
+                      max={0.65}
+                      step={0.02}
+                      onChange={(v) => updateWatermark({ opacity: v })}
+                    />
+                    <NumberField
+                      label="Angle"
+                      value={watermark.angle}
+                      min={-90}
+                      max={90}
+                      step={1}
+                      unit="°"
+                      onChange={(v) => updateWatermark({ angle: v })}
+                    />
+                  </div>
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-semibold text-neutral-500">Colour</span>
+                      <input
+                        type="color"
+                        value={normalizeHex(watermark.color, '#6b7280')}
+                        onChange={(e) => updateWatermark({ color: e.target.value })}
+                        className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
+                      />
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={watermark.tiled}
+                        onChange={(e) => updateWatermark({ tiled: e.target.checked })}
+                        className="w-3.5 h-3.5 accent-neutral-900 cursor-pointer"
+                      />
+                      Tile across page
+                    </label>
+                  </div>
                 </div>
               </Section>
             </div>
@@ -1006,30 +1651,71 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
             </div>
           )}
 
-          {/* TAB: COLOURS */}
-          {activeTab === 'colours' && (
+          {/* TAB: BOXES */}
+          {activeTab === 'boxes' && (
             <div className="space-y-4">
-              <Section title="Core Palette">
-                <div className="rounded-xl border border-neutral-200 px-3 py-1 divide-y divide-neutral-100">
-                  <ColorField label="Primary (headings, rules)" value={colors.primary} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ primary: v })} />
-                  <ColorField label="Secondary (accents)" value={colors.secondary} fallback={THEMES[config.theme].secondaryColor} onChange={(v) => updateColors({ secondary: v })} />
-                  <ColorField label="Accent" value={colors.accent} fallback={THEMES[config.theme].accentColor} onChange={(v) => updateColors({ accent: v })} />
-                  <ColorField label="Card background" value={colors.cardBg} fallback={THEMES[config.theme].cardBgColor} onChange={(v) => updateColors({ cardBg: v })} />
-                  <ColorField label="Borders & rules" value={colors.border} fallback={THEMES[config.theme].borderColor} onChange={(v) => updateColors({ border: v })} />
-                  <ColorField label="Badge background" value={colors.badgeBg} fallback={THEMES[config.theme].badgeBg} onChange={(v) => updateColors({ badgeBg: v })} />
-                  <ColorField label="Badge text" value={colors.badgeText} fallback={THEMES[config.theme].badgeText} onChange={(v) => updateColors({ badgeText: v })} />
+              <div className="rounded-xl border border-neutral-200 bg-white p-3 space-y-2">
+                <ToggleRow
+                  label="Box any short label"
+                  hint="A paragraph starting with “Label:” or “Label —” (1–4 words) becomes a styled box. Unknown labels become Note-style boxes titled with the typed label."
+                  checked={boxes.autoBoxLabels !== false}
+                  onChange={(v) => updateBoxes({ autoBoxLabels: v })}
+                />
+                <p className="text-[10px] text-neutral-400 leading-relaxed">
+                  Words are kept exactly as typed. Old AI-study labels
+                  ({LEGACY_EXCLUDED_LABELS.slice(0, 6).join(', ')}…) stay plain text until you
+                  switch their box on or add them as your own box below.
+                </p>
+              </div>
+
+              <Section title={`Built-in boxes (${CALLOUT_TYPE_ORDER.length})`}>
+                <div className="space-y-2">
+                  {CALLOUT_TYPE_ORDER.map((type) => (
+                    <BuiltinBoxCard
+                      key={type}
+                      type={type}
+                      setting={builtinBoxes[type]}
+                      resolvedStyle={
+                        resolved.calloutStyles[type] ||
+                        resolved.calloutStyles.note || {
+                          bg: currentTheme.cardBgColor,
+                          border: currentTheme.primaryColor,
+                          titleColor: currentTheme.primaryColor,
+                          icon: ''
+                        }
+                      }
+                      onUpdate={(patch) => updateBuiltinBox(type, patch)}
+                      onUpdateColors={(patch) => updateBuiltinBoxColors(type, patch)}
+                      onResetColors={() => resetBuiltinBoxColors(type)}
+                    />
+                  ))}
                 </div>
               </Section>
 
-              <Section title="Callout Blocks">
-                <div className="rounded-xl border border-neutral-200 px-3 py-1 divide-y divide-neutral-100">
-                  <ColorField label="Callout background" value={colors.calloutBg} fallback={THEMES[config.theme].cardBgColor} onChange={(v) => updateColors({ calloutBg: v })} />
-                  <ColorField label="Callout border" value={colors.calloutBorder} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutBorder: v })} />
-                  <ColorField label="Callout title & icon" value={colors.calloutTitle} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutTitle: v })} />
+              <Section title={`Your boxes (${customBoxes.length})`}>
+                <div className="space-y-2 mb-2">
+                  {customBoxes.map((box) => (
+                    <CustomBoxCard
+                      key={box.id}
+                      box={box}
+                      resolvedStyle={
+                        resolved.calloutStyles[`custom:${box.id}`] ||
+                        resolved.calloutStyles[box.baseType] ||
+                        resolved.calloutStyles.note || {
+                          bg: currentTheme.cardBgColor,
+                          border: currentTheme.primaryColor,
+                          titleColor: currentTheme.primaryColor,
+                          icon: ''
+                        }
+                      }
+                      onUpdate={(patch) => updateCustomBox(box.id, patch)}
+                      onUpdateColors={(patch) => updateCustomBoxColors(box.id, patch)}
+                      onResetColors={() => resetCustomBoxColors(box.id)}
+                      onRemove={() => removeCustomBox(box.id)}
+                    />
+                  ))}
                 </div>
-                <p className="text-[10px] text-neutral-400 mt-1.5">
-                  Applies to all {CALLOUT_TYPES.length} callout types; leave a field empty to keep per-type theme colours.
-                </p>
+                <AddCustomBoxForm onAdd={addCustomBox} />
               </Section>
             </div>
           )}
@@ -1134,75 +1820,8 @@ export const StyleDrawerModal: React.FC<StyleDrawerModalProps> = ({
                   </div>
                 </div>
               </Section>
-
-              <Section title="Text Watermark">
-                <div className="space-y-2">
-                  <ToggleRow
-                    label="Enable watermark"
-                    hint="Printed on every page and included in the PDF"
-                    checked={watermark.enabled}
-                    onChange={(v) => updateWatermark({ enabled: v })}
-                  />
-                  <input
-                    type="text"
-                    value={watermark.text}
-                    onChange={(e) => updateWatermark({ text: e.target.value })}
-                    placeholder="DRAFT"
-                    className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
-                  />
-                  <div className="grid grid-cols-3 gap-2">
-                    <NumberField
-                      label="Size"
-                      value={watermark.size}
-                      min={18}
-                      max={220}
-                      step={2}
-                      unit="px"
-                      onChange={(v) => updateWatermark({ size: v })}
-                    />
-                    <NumberField
-                      label="Opacity"
-                      value={watermark.opacity}
-                      min={0.02}
-                      max={0.65}
-                      step={0.02}
-                      onChange={(v) => updateWatermark({ opacity: v })}
-                    />
-                    <NumberField
-                      label="Angle"
-                      value={watermark.angle}
-                      min={-90}
-                      max={90}
-                      step={1}
-                      unit="°"
-                      onChange={(v) => updateWatermark({ angle: v })}
-                    />
-                  </div>
-                  <div className="flex items-center justify-between gap-3">
-                    <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-semibold text-neutral-500">Colour</span>
-                      <input
-                        type="color"
-                        value={normalizeHex(watermark.color, '#6b7280')}
-                        onChange={(e) => updateWatermark({ color: e.target.value })}
-                        className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
-                      />
-                    </div>
-                    <label className="inline-flex items-center gap-1.5 text-[11px] text-neutral-700 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={watermark.tiled}
-                        onChange={(e) => updateWatermark({ tiled: e.target.checked })}
-                        className="w-3.5 h-3.5 accent-neutral-900 cursor-pointer"
-                      />
-                      Tile across page
-                    </label>
-                  </div>
-                </div>
-              </Section>
             </div>
           )}
-        </div>
       </div>
     </div>
   );

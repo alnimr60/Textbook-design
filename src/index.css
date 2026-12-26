@@ -17,6 +17,22 @@
   color: var(--tb-body-color, #262626);
 }
 
+/* In-place editors: quiet empty placeholder, caret in themed text colour */
+.tb-inline-editor {
+  caret-color: currentColor;
+  -webkit-user-modify: read-write-plaintext-only;
+}
+.tb-inline-editor:empty::before {
+  content: attr(data-placeholder);
+  color: #a3a3a3;
+  font-weight: 400;
+  font-style: normal;
+  pointer-events: none;
+}
+.tb-inline-editor:focus {
+  background-color: rgba(255, 255, 255, 0.35);
+}
+
 html,
 body {
   -webkit-text-size-adjust: 100%;
@@ -148,6 +164,36 @@ body {
   body {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+}
+
+/* Phone overlays: outline drawer slides from the left, design sheet rises from the bottom */
+@keyframes ph-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ph-slide-in-left {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(0); }
+}
+@keyframes ph-slide-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+.ph-fade {
+  animation: ph-fade-in 160ms ease-out both;
+}
+.ph-drawer-panel {
+  animation: ph-slide-in-left 190ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+.ph-sheet-panel {
+  animation: ph-slide-up 200ms cubic-bezier(0.22, 0.8, 0.3, 1) both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ph-fade,
+  .ph-drawer-panel,
+  .ph-sheet-panel {
+    animation: none;
   }
 }
 

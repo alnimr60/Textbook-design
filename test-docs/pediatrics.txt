@@ -1,0 +1,31 @@
+### **Chapter Overview: Growth Assessment Parameters**
+
+This chapter covers the clinical principles, measurements, and evaluation methods used in pediatric growth assessment[1].
+
+---
+
+#### **1\\. Definition and Importance of Growth**
+
+* **Definition**: Growth is defined as an increase in the size of organs and the body[1]. It represents a **quantitative change** and physical maturation of the body[1].
+* **Clinical Importance**: Growth is a fundamental characteristic of childhood and a primary indicator of optimum health[1]. Deviations from normal growth patterns signal pathological processes, making periodic growth monitoring essential for the early detection of growth faltering caused by undernutrition, infection, or disease[1].
+
+---
+
+#### **2\\. Periods of Growth**
+
+Pediatric growth is classified into distinct stages[1]:
+
+* **Prenatal Period**:
+  * **Ovum**: Ovulation to 14 days[1].
+  * **Embryo**: 15 days to 8 weeks[1].
+  * **Foetus**: 9 weeks to birth[1].
+* **Perinatal Period**: 22 weeks of gestation to 7 days post-birth[1]
+* **Postnatal Stages**:
+  * **Neonate**: First 28 days of life.
+  * **Infant**: 1 month to 1 year of age.
+  * **Toddler**: 1 to 3 years of age.
+  * **Child**: 3 to 12 years of age.
+
+STAT: 22 Weeks | Perinatal boundary marked from 22 completed weeks of gestation to 7 days post-birth
+
+KEY TAKEAWAY: Growth Faltering as Early Sentinel: Growth monitoring serves as a clinical early-warning system, identifying subclinical deviations before irreversible developmental consequences emerge.

@@ -177,7 +177,13 @@ class VectorFontManager {
       let font: PDFFont;
       if (ttfBytes) {
         try {
-          font = await this.pdfDoc.embedFont(ttfBytes, { subset: false });
+          // Keep glyph IDs inside the font's Unicode cmap so every glyph has a valid
+          // ToUnicode entry (GSUB ligatures/alternates in fonts like EB Garamond map to
+          // glyph IDs that are not in the cmap, which broke copy/search in exported PDFs).
+          font = await this.pdfDoc.embedFont(ttfBytes, {
+            subset: false,
+            features: { liga: false, clig: false, dlig: false, hlig: false, calt: false }
+          });
         } catch {
           font = await this.pdfDoc.embedFont(getStandardFallbackForFamily(family, variant));
         }

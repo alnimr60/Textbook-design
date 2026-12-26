@@ -16,6 +16,11 @@ import {
 import { sanitizeInlineText, isTrailingAiOfferLine } from './textSanitize';
 import { assignOverrideKeys } from './blockKeys';
 import {
+  ResolvedCalloutConfig,
+  matchCalloutLine,
+  resolveCalloutConfig
+} from './calloutRules';
+import {
   extractSmartTitle,
   toAcademicTitleCase,
   isConversationalOrMetaLine,
@@ -60,6 +65,13 @@ export interface ParseResult {
   metadata: ChapterMetadata;
   blocks: ParsedBlock[];
 }
+
+export interface ParseOptions {
+  /** Label rules for callouts; defaults to general labels with unknown-label boxing on. */
+  callouts?: ResolvedCalloutConfig;
+}
+
+let activeCalloutConfig: ResolvedCalloutConfig = resolveCalloutConfig(undefined);
 
 function tokenizeFlattenedBoxFlowchart(line: string): string[] | null {
   const tokenRegex =
@@ -381,7 +393,9 @@ function trySkipPastedUiWidget(
   };
 }
 
-export function parseTextbookChapter(rawText: string): ParseResult {
+export function parseTextbookChapter(rawText: string, options?: ParseOptions): ParseResult {
+  // Callout rules are fixed for the whole synchronous parse. Helpers below read this.
+  activeCalloutConfig = options?.callouts ?? resolveCalloutConfig(undefined);
   // The parser is always text-preserving: it may classify blocks, never rewrite user wording.
   const isVerbatim = true;
   // Kept as a no-op hook for the many legacy classification sites; no adaptation report is exposed.
@@ -751,7 +765,7 @@ export function parseTextbookChapter(rawText: string): ParseResult {
     const calloutMatch = matchCalloutHeader(trimmed);
     if (calloutMatch) {
       const calloutStartIdx = lineIndex;
-      const { type: calloutType, title, remainingInlineText } = calloutMatch;
+      const { type: calloutType, title, remainingInlineText, styleId: calloutStyleId } = calloutMatch;
       const isCalloutListLine = (s: string): boolean => /^\\?[-*•◦]\s+|^\d+\\?[\.\)]\s+/.test(s.trim());
       const calloutLines: string[] = [];
       let lastNonEmptyWasListItem = false;
@@ -829,7 +843,8 @@ export function parseTextbookChapter(rawText: string): ParseResult {
           type: 'callout',
           rawText: fullCalloutText,
           title: title,
-          calloutType: calloutType
+          calloutType: calloutType,
+          calloutStyleId: calloutStyleId
         });
         continue;
       }
@@ -3097,83 +3112,20 @@ function isCalloutHeader(text: string): boolean {
   return matchCalloutHeader(text) !== null;
 }
 
-function matchCalloutHeader(text: string): { type: CalloutType; title: string; remainingInlineText?: string } | null {
-  const rawTrimmed = (text || '').trim();
-  const normalizedPrefix = rawTrimmed
-    .replace(/^(?:\*\*|__|\*)([A-Za-z][A-Za-z0-9\s"'“”?\-]{1,40}:)(?:\*\*|__|\*)\s*/, '$1 ')
-    .trim();
-
-  // Standalone bold callout title line without colon (e.g., "**Safety point**" or "**Exam trap**")
-  const standaloneBoldMatch = rawTrimmed.match(/^(?:\*\*([^*]{3,42})\*\*|__([^_]{3,42})__)$/);
-  if (standaloneBoldMatch) {
-    const label = (standaloneBoldMatch[1] || standaloneBoldMatch[2] || '').trim();
-    if (/^(?:SAFETY\s+POINT|SAFETY\s+NOTE|SAFETY\s+RULE)$/i.test(label)) {
-      return { type: 'warning', title: label.toUpperCase(), remainingInlineText: '' };
-    }
-    if (/^(?:EXAM\s+TRAP|CLINICAL\s+TRAP)$/i.test(label)) {
-      return { type: 'warning', title: label.toUpperCase(), remainingInlineText: '' };
-    }
-  }
-
-  const patterns: { type: CalloutType; defaultTitle: string; regex: RegExp }[] = [
-    { type: 'so-what', defaultTitle: 'THE "SO WHAT?" FACTOR', regex: /^(?:THE\s+["'“]?SO\s+WHAT\?["'”]?\s+FACTOR|SO\s+WHAT\?|SO\s+WHAT|THE\s+SO\s+WHAT\s+FACTOR|CLINICAL\s+FACTOR|CLINICAL\s+SO\s+WHAT|SO-WHAT)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'definition', defaultTitle: 'DEFINITION', regex: /^(?:DEFINITION|TERM|KEY\s+DEFINITION)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'key-takeaway', defaultTitle: 'KEY TAKEAWAY', regex: /^(?:KEY\s+TAKEAWAY|KEY\s+CONCEPT|CORE\s+PRINCIPLE|TAKEAWAY|KEY\s+POINT)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'key-takeaway', defaultTitle: 'MEMORIZE', regex: /^(?:MEMORIZE|HIGH-YIELD\s+PEARL|CLINICAL\s+PEARL|BOARD\s+PEARL)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'warning', defaultTitle: 'EXAM TRAP', regex: /^(?:EXAM\s+TRAP|CLINICAL\s+TRAP|COMMON\s+MISTAKE|CLINICAL\s+PITFALL)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'warning', defaultTitle: 'SAFETY POINT', regex: /^(?:SAFETY\s+POINT|SAFETY\s+NOTE|SAFETY\s+RULE|IMPORTANT\s+(?:[A-Z]+\s+)?SAFETY\s+RULE)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'warning', defaultTitle: 'IMPORTANT', regex: /^IMPORTANT\s*[:\-–]\s*(.*?)$/i },
-    { type: 'note', defaultTitle: 'NOTE', regex: /^(?:NOTE|OBSERVATION|CLINICAL\s+NOTE|SIDEBAR|INSIGHT)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'example', defaultTitle: 'EXAMPLE', regex: /^(?:EXAMPLE|WORKED\s+EXAMPLE|ILLUSTRATION|APPLICATION)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'case-study', defaultTitle: 'CASE STUDY', regex: /^(?:CASE\s+STUDY|HISTORICAL\s+CONTEXT|HISTORICAL\s+NOTE|IN\s+PRACTICE)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'warning', defaultTitle: 'WARNING', regex: /^(?:WARNING|CAUTION|COMMON\s+PITFALL|PITFALL)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'theorem', defaultTitle: 'THEOREM', regex: /^(?:THEOREM|LEMMA|PROPOSITION|COROLLARY|AXIOM|FORMULA)\s*[:\-–]\s*(.*?)$/i },
-    { type: 'summary', defaultTitle: 'SUMMARY', regex: /^(?:SUMMARY|CHAPTER\s+SUMMARY|KEY\s+FINDINGS)\s*[:\-–]\s*(.*?)$/i }
-  ];
-
-  for (const { type, defaultTitle, regex } of patterns) {
-    const match = normalizedPrefix.match(regex);
-    if (match) {
-      let rawAfterColon = (match[1] || '').trim();
-      if (/^(?:\*\*|__)/.test(rawTrimmed) && !/^(?:\*\*|__)/.test(rawAfterColon) && /(?:\*\*|__)$/.test(rawAfterColon)) {
-        rawAfterColon = rawAfterColon.replace(/(?:\*\*|__)$/, '').trim();
-      }
-
-      let finalTitle = defaultTitle;
-      let remainingInlineText = '';
-
-      if (rawAfterColon) {
-        const colonSplit = rawAfterColon.match(/^([^:]{2,42}):\s+(.+)$/);
-        const dotSplit = rawAfterColon.match(/^([^.]{2,32})\.\s+(.+)$/);
-        if (colonSplit) {
-          finalTitle = colonSplit[1].trim();
-          remainingInlineText = colonSplit[2].trim();
-        } else if (
-          dotSplit &&
-          !/\b(?:is|are|was|were|has|have|can|may|will|do|does|causes?|leads?)\b/i.test(dotSplit[1])
-        ) {
-          finalTitle = dotSplit[1].trim();
-          remainingInlineText = dotSplit[2].trim();
-        } else if (
-          rawAfterColon.length <= 36 &&
-          !/[.!?,;]$/.test(rawAfterColon) &&
-          !/\b(?:is|are|was|were|has|have|can|may|will)\b/i.test(rawAfterColon)
-        ) {
-          finalTitle = rawAfterColon;
-        } else {
-          remainingInlineText = rawAfterColon;
-        }
-      }
-
-      return {
-        type,
-        title: finalTitle,
-        remainingInlineText: remainingInlineText.trim()
-      };
-    }
-  }
-
-  return null;
+function matchCalloutHeader(text: string): {
+  type: CalloutType;
+  title: string;
+  remainingInlineText?: string;
+  styleId: string;
+} | null {
+  const match = matchCalloutLine(text, activeCalloutConfig);
+  if (!match) return null;
+  return {
+    type: match.type,
+    title: match.title,
+    remainingInlineText: match.remainingInlineText,
+    styleId: match.styleId
+  };
 }
 
 function isHeadingLine(text: string): boolean {
