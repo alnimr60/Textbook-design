@@ -1,12 +1,16 @@
 import {
   PDFArray,
+  PDFDict,
   PDFDocument,
   PDFFont,
+  PDFHexString,
   PDFName,
+  PDFNull,
   PDFNumber,
   PDFOperator,
   PDFOperatorNames,
   PDFPage,
+  PDFRef,
   RGB,
   StandardFonts,
   degrees,
@@ -1697,6 +1701,105 @@ async function drawWatermarkLayer(
   });
 }
 
+export interface PdfOutlineEntry {
+  title: string;
+  level: number;
+  page: PDFPage;
+  topPt: number;
+}
+
+interface OutlineTreeNode {
+  title: string;
+  level: number;
+  page: PDFPage;
+  topPt: number;
+  ref: PDFRef;
+  children: OutlineTreeNode[];
+}
+
+/**
+ * Embeds a hierarchical PDF `/Outlines` bookmark tree into `pdfDoc.catalog`
+ * so readers (Chrome, Edge, Acrobat, Preview) show clickable chapter headings.
+ */
+export function addPdfOutlines(pdfDoc: PDFDocument, entries: PdfOutlineEntry[]): void {
+  const clean = entries.filter((e) => e.title.trim().length > 0);
+  if (clean.length === 0) return;
+
+  const ctx = pdfDoc.context;
+  const outlinesRef = ctx.nextRef();
+
+  const root: { level: number; ref: PDFRef; children: OutlineTreeNode[] } = {
+    level: -1,
+    ref: outlinesRef,
+    children: []
+  };
+  const stack: Array<{ level: number; ref: PDFRef; children: OutlineTreeNode[] }> = [root];
+
+  for (const entry of clean) {
+    while (stack.length > 1 && stack[stack.length - 1].level >= entry.level) {
+      stack.pop();
+    }
+    const node: OutlineTreeNode = {
+      title: entry.title.trim(),
+      level: entry.level,
+      page: entry.page,
+      topPt: entry.topPt,
+      ref: ctx.nextRef(),
+      children: []
+    };
+    stack[stack.length - 1].children.push(node);
+    stack.push(node);
+  }
+
+  const countDescendants = (children: OutlineTreeNode[]): number => {
+    let total = 0;
+    for (const child of children) {
+      total += 1 + countDescendants(child.children);
+    }
+    return total;
+  };
+
+  const writeChildren = (children: OutlineTreeNode[], parentRef: PDFRef): void => {
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i];
+      const dict = ctx.obj({}) as PDFDict;
+      dict.set(PDFName.of('Title'), PDFHexString.fromText(node.title));
+      dict.set(PDFName.of('Parent'), parentRef);
+
+      if (i > 0) dict.set(PDFName.of('Prev'), children[i - 1].ref);
+      if (i < children.length - 1) dict.set(PDFName.of('Next'), children[i + 1].ref);
+
+      const dest = PDFArray.withContext(ctx);
+      dest.push(node.page.ref);
+      dest.push(PDFName.of('XYZ'));
+      dest.push(PDFNull);
+      dest.push(PDFNumber.of(Math.round(node.topPt)));
+      dest.push(PDFNull);
+      dict.set(PDFName.of('Dest'), dest);
+
+      if (node.children.length > 0) {
+        dict.set(PDFName.of('First'), node.children[0].ref);
+        dict.set(PDFName.of('Last'), node.children[node.children.length - 1].ref);
+        dict.set(PDFName.of('Count'), PDFNumber.of(countDescendants(node.children)));
+        writeChildren(node.children, node.ref);
+      }
+
+      ctx.assign(node.ref, dict);
+    }
+  };
+
+  writeChildren(root.children, outlinesRef);
+
+  const outlinesDict = ctx.obj({}) as PDFDict;
+  outlinesDict.set(PDFName.of('Type'), PDFName.of('Outlines'));
+  outlinesDict.set(PDFName.of('First'), root.children[0].ref);
+  outlinesDict.set(PDFName.of('Last'), root.children[root.children.length - 1].ref);
+  outlinesDict.set(PDFName.of('Count'), PDFNumber.of(countDescendants(root.children)));
+  ctx.assign(outlinesRef, outlinesDict);
+
+  pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesRef);
+}
+
 export async function downloadDirectPdf(
   chapterTitle?: string,
   pageFormat: string = 'A4',
@@ -1761,6 +1864,8 @@ export async function downloadDirectPdf(
     pdfDoc.setCreationDate(new Date());
     pdfDoc.setModificationDate(new Date());
 
+    const outlineEntries: PdfOutlineEntry[] = [];
+
     for (let i = 0; i < totalPages; i++) {
       const sheet = sheets[i];
 
@@ -1795,7 +1900,29 @@ export async function downloadDirectPdf(
 
       // Layer 3: Visible pure vector TrueType typography anchored exactly to DOM word coordinates
       await drawVectorTextLayer(pdfDoc, page, fontManager, sheet, sheetRect, widthPt, heightPt, colorConv);
+
+      // Collect PDF outline bookmarks for this page
+      if (i === 0) {
+        outlineEntries.push({ title: title || 'Chapter', level: 0, page, topPt: heightPt });
+      }
+      const headingEls = sheet.querySelectorAll<HTMLElement>(
+        '[data-block-type="heading-1"], [data-block-type="heading-2"], [data-block-type="heading-3"]'
+      );
+      for (const el of Array.from(headingEls)) {
+        const headingText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+        if (!headingText) continue;
+        const bType = el.getAttribute('data-block-type');
+        const level = bType === 'heading-1' ? 1 : bType === 'heading-2' ? 2 : 3;
+        const r = el.getBoundingClientRect();
+        const topPt = Math.max(
+          0,
+          Math.min(heightPt, heightPt - ((r.top - sheetRect.top) / sheetRect.height) * heightPt)
+        );
+        outlineEntries.push({ title: headingText, level, page, topPt });
+      }
     }
+
+    addPdfOutlines(pdfDoc, outlineEntries);
 
     onProgress?.({
       currentPage: totalPages,
