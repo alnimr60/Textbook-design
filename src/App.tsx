@@ -94,17 +94,45 @@ function isSameValue(a: unknown, b: unknown): boolean {
 const ZOOM_MIN = 40;
 const ZOOM_MAX = 200;
 
+interface AppHistoryState {
+  doc: ChapterDocState;
+  config: TextbookConfig;
+}
+
 export default function App() {
   /* ------------------------------------------------------------------ */
   /* Saved state: working document (undoable) + design config            */
   /* ------------------------------------------------------------------ */
 
   const [boot] = useState(() => loadSavedChapter());
-  const history = useHistory<ChapterDocState>(boot?.doc ?? createEmptyDoc());
-  const doc = history.present;
+  const history = useHistory<AppHistoryState>({
+    doc: boot?.doc ?? createEmptyDoc(),
+    config: boot?.config ?? createDefaultConfig()
+  });
+  const doc = history.present.doc;
+  const config = history.present.config;
   const { update, undo, redo, canUndo, canRedo } = history;
 
-  const [config, setConfig] = useState<TextbookConfig>(() => boot?.config ?? createDefaultConfig());
+  /** Chapter edits: same Ctrl+Z / Ctrl+Y history as design changes. */
+  const updateDoc = (
+    updater: ChapterDocState | ((prev: ChapterDocState) => ChapterDocState),
+    recordHistory = true
+  ) => {
+    update((prev) => {
+      const nextDoc = typeof updater === 'function' ? updater(prev.doc) : updater;
+      if (Object.is(nextDoc, prev.doc)) return prev;
+      return { ...prev, doc: nextDoc };
+    }, recordHistory);
+  };
+
+  /** Design changes: recorded in the same history as chapter edits. */
+  const setConfig = (updater: TextbookConfig | ((prev: TextbookConfig) => TextbookConfig)) => {
+    update((prev) => {
+      const nextConfig = typeof updater === 'function' ? updater(prev.config) : updater;
+      if (Object.is(nextConfig, prev.config)) return prev;
+      return { ...prev, config: nextConfig };
+    }, true);
+  };
 
   const isDesktop = useMediaQuery('(min-width: 1024px)');
   const isPhone = !isDesktop;
@@ -276,7 +304,7 @@ export default function App() {
       if (isEmptyExtraBlock(merged)) {
         // The synthetic block was left blank: drop it again.
         setSelectedBlockId((prev) => (prev === id ? null : prev));
-        update((prev) => {
+        updateDoc((prev) => {
           if (!prev.extraBlocks.some((b) => b.id === id)) return prev;
           return { ...prev, extraBlocks: prev.extraBlocks.filter((b) => b.id !== id) };
         }, true);
@@ -286,7 +314,7 @@ export default function App() {
         (key) => !isSameValue(extra[key], merged[key])
       );
       if (!changed) return;
-      update(
+      updateDoc(
         (prev) => ({
           ...prev,
           extraBlocks: prev.extraBlocks.map((b) =>
@@ -309,7 +337,7 @@ export default function App() {
       (changes as Record<string, unknown>)[key] = nextValue;
     });
     if (Object.keys(changes).length === 0) return;
-    update((prev) => ({ ...prev, blockEdits: mergeBlockEdit(prev.blockEdits, id, changes) }), true);
+    updateDoc((prev) => ({ ...prev, blockEdits: mergeBlockEdit(prev.blockEdits, id, changes) }), true);
   };
 
   /**
@@ -321,11 +349,13 @@ export default function App() {
     const id = editingBlockIdRef.current;
     setEditingBlockId(null);
     if (!id) return;
-    update((prev) => {
+    const wasExtra = docRef.current.extraBlocks.some((b) => b.id === id);
+    updateDoc((prev) => {
       const extra = prev.extraBlocks.find((b) => b.id === id);
       if (!extra || !isEmptyExtraBlock(extra)) return prev;
       return { ...prev, extraBlocks: prev.extraBlocks.filter((b) => b.id !== id) };
     }, true);
+    if (!wasExtra) return; // A normal block stays selected; only a dropped blank extra clears selection.
     window.setTimeout(() => {
       if (!docRef.current.extraBlocks.some((b) => b.id === id)) {
         setSelectedBlockId((prev) => (prev === id ? null : prev));
@@ -336,7 +366,7 @@ export default function App() {
   const handleBlockTypeChoice = (overrideKey: string, choice: BlockTypeChoice) => {
     if (overrideKey.startsWith('extra:')) {
       const id = overrideKey.slice('extra:'.length);
-      update((prev) => {
+      updateDoc((prev) => {
         const existing = prev.extraBlocks.find((b) => b.id === id);
         if (existing) {
           const next = applyBlockTypeChoice(existing, choice, calloutConfigRef.current);
@@ -361,14 +391,14 @@ export default function App() {
       setEditingMeta(null);
       return;
     }
-    update(
+    updateDoc(
       (prev) => ({ ...prev, blockOverrides: { ...prev.blockOverrides, [overrideKey]: choice } }),
       true
     );
   };
 
   const commitMeta = (patch: Partial<ChapterMetadata>) => {
-    update(
+    updateDoc(
       (prev) => ({ ...prev, manualMetadata: { ...prev.manualMetadata, ...patch } }),
       true
     );
@@ -396,7 +426,23 @@ export default function App() {
       setEditingMeta(field);
     },
     onCommitMeta: commitMeta,
-    onEndEditMeta: () => setEditingMeta(null)
+    onEndEditMeta: () => setEditingMeta(null),
+    onOpenStyle: (id) => {
+      const block = blocksRef.current.find((b) => b.id === id);
+      if (!block) return;
+      setSelectedBlockId(id);
+      if (block.type === 'callout') setDesignTab('boxes');
+      else if (
+        block.type === 'heading-1' ||
+        block.type === 'heading-2' ||
+        block.type === 'heading-3'
+      ) {
+        setDesignTab('headings');
+      } else {
+        setDesignTab('text');
+      }
+      if (!isDesktop) setSheetOpen(true);
+    }
   };
 
   /* ------------------------------------------------------------------ */
@@ -414,7 +460,7 @@ export default function App() {
   const applyNewDocument = (rawText: string, pasteHints: PasteHint[]) => {
     setResetKey((k) => k + 1);
     resetTransient();
-    update(
+    updateDoc(
       () => ({
         ...createEmptyDoc(),
         rawText,
@@ -559,7 +605,7 @@ export default function App() {
       type: 'paragraph',
       rawText: ''
     };
-    update((prev) => ({ ...prev, extraBlocks: [...prev.extraBlocks, block] }), true);
+    updateDoc((prev) => ({ ...prev, extraBlocks: [...prev.extraBlocks, block] }), true);
     setSelectedBlockId(id);
     setEditingMeta(null);
     setEditingBlockId(id);
@@ -583,13 +629,6 @@ export default function App() {
     if (selectedBlock.overrideKey) {
       handleBlockTypeChoice(selectedBlock.overrideKey, choice);
     }
-  };
-
-  const handleEditSelected = () => {
-    if (!selectedBlockId) return;
-    setSheetOpen(false);
-    setEditingMeta(null);
-    setEditingBlockId(selectedBlockId);
   };
 
   const handleClearSelection = () => {
@@ -733,7 +772,6 @@ export default function App() {
     onActiveTabChange: setDesignTab,
     selectedBlock,
     onApplySelectedType: handleApplySelectedType,
-    onEditSelected: handleEditSelected,
     onClearSelection: handleClearSelection
   };
 

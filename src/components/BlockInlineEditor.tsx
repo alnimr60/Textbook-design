@@ -13,8 +13,6 @@ import {
   Calculator,
   HelpCircle,
   TrendingUp,
-  Check,
-  X,
   Plus,
   Trash2
 } from 'lucide-react';
@@ -68,46 +66,6 @@ function useDraft<T>(initial: T) {
   return [state, update, ref] as const;
 }
 
-export const EditorBar: React.FC<{
-  onDone: () => void;
-  onCancel: () => void;
-  /** True for multi-field editors that commit from local state on Done. */
-  manualDone?: boolean;
-}> = ({ onDone, onCancel, manualDone }) => (
-  <div
-    className="no-print print:hidden absolute top-0 left-0 z-40 flex items-center gap-1"
-    onMouseDown={(e) => e.stopPropagation()}
-    onClick={(e) => e.stopPropagation()}
-  >
-    <button
-      type="button"
-      onMouseDown={(e) => e.preventDefault()}
-      onClick={onCancel}
-      className="inline-flex items-center gap-1 px-2 py-1 rounded-full text-[10px] font-semibold bg-white text-neutral-600 border border-neutral-300 shadow-sm hover:text-neutral-950 hover:border-neutral-500 cursor-pointer select-none"
-    >
-      <X className="w-3 h-3" />
-      Cancel
-    </button>
-    <button
-      type="button"
-      onMouseDown={manualDone ? (e) => e.preventDefault() : undefined}
-      onClick={() => {
-        if (manualDone) {
-          onDone();
-        } else {
-          const active = document.activeElement as HTMLElement | null;
-          active?.blur();
-          onDone();
-        }
-      }}
-      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-bold bg-neutral-900 text-white border border-neutral-900 shadow-sm hover:bg-neutral-800 cursor-pointer select-none"
-    >
-      <Check className="w-3 h-3" />
-      Done
-    </button>
-  </div>
-);
-
 interface FieldEditorProps {
   value: string;
   onCommitText: (next: string) => void;
@@ -132,20 +90,17 @@ const TextFieldEditor: React.FC<FieldEditorProps> = ({
   placeholder,
   ariaLabel
 }) => (
-  <>
-    <EditorBar onDone={onClose} onCancel={onClose} />
-    <EditableText
-      value={value}
-      onChange={onCommitText}
-      onDone={onClose}
-      as={as}
-      className={className}
-      style={style}
-      singleLine={singleLine}
-      placeholder={placeholder}
-      ariaLabel={ariaLabel}
-    />
-  </>
+  <EditableText
+    value={value}
+    onChange={onCommitText}
+    onDone={onClose}
+    as={as}
+    className={className}
+    style={style}
+    singleLine={singleLine}
+    placeholder={placeholder}
+    ariaLabel={ariaLabel}
+  />
 );
 
 /** Root wrapper for multi-field editors: commits when focus leaves the whole editor. */
@@ -164,7 +119,7 @@ const MultiFieldRoot: React.FC<{
   };
   return (
     <div
-      className={`relative pt-6 ${className}`}
+      className={`relative ${className}`}
       style={style}
       onClick={(e) => e.stopPropagation()}
       onBlur={(e) => {
@@ -172,7 +127,6 @@ const MultiFieldRoot: React.FC<{
         if (!next || !e.currentTarget.contains(next)) fire();
       }}
     >
-      <EditorBar onDone={fire} onCancel={onCancel} manualDone />
       {children}
     </div>
   );
@@ -201,7 +155,7 @@ const SimpleTextBlockEditor: React.FC<{
     case 'heading-2': {
       const token = block.type === 'heading-1' ? docStyle.heading1 : docStyle.heading2;
       return (
-        <div className="relative my-4 pt-6">
+        <div className="relative my-4">
           <div
             className="flex items-center gap-2 mb-1 pl-2.5 border-l-4"
             style={{ borderColor: docStyle.theme.primaryColor }}
@@ -222,7 +176,7 @@ const SimpleTextBlockEditor: React.FC<{
     }
     case 'heading-3':
       return (
-        <div className="relative my-3 pt-6">
+        <div className="relative my-3">
           <TextFieldEditor
             value={initial}
             onCommitText={commitText}
@@ -238,7 +192,7 @@ const SimpleTextBlockEditor: React.FC<{
     case 'quote':
       return (
         <div
-          className="relative my-3 p-2.5 pt-7 pl-3.5 border-l-[3px] italic rounded-r-md tb-body-type"
+          className="relative my-3 p-2.5 pl-3.5 border-l-[3px] italic rounded-r-md tb-body-type"
           style={{
             backgroundColor: docStyle.theme.cardBgColor,
             borderColor: docStyle.theme.secondaryColor
@@ -261,7 +215,7 @@ const SimpleTextBlockEditor: React.FC<{
     case 'pullquote':
       return (
         <div
-          className="relative my-4 pb-3 px-4 pt-7 rounded-sm border-y text-center tb-body-type"
+          className="relative my-4 pb-3 px-4 rounded-sm border-y text-center tb-body-type"
           style={{
             backgroundColor: `${docStyle.theme.cardBgColor}60`,
             borderColor: docStyle.theme.secondaryColor
@@ -281,7 +235,7 @@ const SimpleTextBlockEditor: React.FC<{
     case 'lead-paragraph':
       return (
         <div
-          className="relative my-3.5 p-3.5 pt-8 rounded-sm border-l-4 shadow-xs tb-body-type"
+          className="relative my-3.5 p-3.5 rounded-sm border-l-4 shadow-xs tb-body-type"
           style={{
             backgroundColor: `${docStyle.theme.cardBgColor}80`,
             borderLeftColor: docStyle.theme.primaryColor,
@@ -308,7 +262,7 @@ const SimpleTextBlockEditor: React.FC<{
     case 'paragraph':
     default:
       return (
-        <div className="relative pt-6">
+        <div className="relative">
           <TextFieldEditor
             value={initial}
             onCommitText={commitText}
@@ -766,13 +720,9 @@ export const BlockInlineEditor: React.FC<BlockInlineEditorProps> = (props) => {
   // Generic fallback: edit the block's own words inside a styled card.
   return (
     <div
-      className="relative my-2.5 p-2 pl-2.5 pt-7 rounded-sm border border-dashed border-neutral-300/80 tb-body-type"
+      className="relative my-2.5 p-2 pl-2.5 rounded-sm border border-dashed border-neutral-300/80 tb-body-type"
       style={{ backgroundColor: `${docStyle.theme.cardBgColor}55` }}
     >
-      <EditorBar
-        onDone={() => (document.activeElement as HTMLElement | null)?.blur()}
-        onCancel={onCancel}
-      />
       <EditableText
         value={toEditablePlain(block.rawText || '')}
         onChange={(rawText) => onCommit({ rawText })}

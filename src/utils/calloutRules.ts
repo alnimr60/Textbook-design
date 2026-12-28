@@ -24,6 +24,18 @@ export const BUILTIN_BOX_LABELS: Record<CalloutType, string> = {
   'so-what': 'So what?'
 };
 
+export const BUILTIN_BOX_DESCRIPTIONS: Record<CalloutType, string> = {
+  note: 'Short note, tip or observation',
+  definition: 'Defines a term or concept',
+  'key-takeaway': 'The main point to remember',
+  example: 'Worked example or illustration',
+  'case-study': 'Real-world case in practice',
+  warning: 'Caution or common mistake',
+  theorem: 'Theorem, rule or formula',
+  summary: 'Short recap of the section',
+  'so-what': 'Why this point matters'
+};
+
 export const DEFAULT_BOX_TRIGGERS: Record<CalloutType, string[]> = {
   note: ['note', 'tip', 'observation', 'insight', 'sidebar', 'remark', 'reminder'],
   definition: ['definition', 'def', 'term', 'meaning', 'key definition'],
@@ -341,22 +353,27 @@ export interface BoxMenuOption {
   /** Passed straight to `onBlockTypeChoice`: `box:<styleId>`. */
   id: string;
   label: string;
-  group: 'Box';
+  group: 'Boxes' | 'Custom boxes';
+  /** One-line explanation shown under the label in pickers. */
+  description: string;
 }
 
-/** Choices offered in the on-page type menu: every built-in box plus user boxes. */
+/** Choices offered in the type menus and picker: every built-in box plus user boxes. */
 export function buildBoxMenu(boxes?: BoxSettings): BoxMenuOption[] {
   const items: BoxMenuOption[] = CALLOUT_TYPE_ORDER.map((type) => ({
     id: `box:${type}`,
     label: boxes?.builtin?.[type]?.title?.trim() || BUILTIN_BOX_LABELS[type],
-    group: 'Box'
+    group: 'Boxes',
+    description: BUILTIN_BOX_DESCRIPTIONS[type]
   }));
   for (const custom of boxes?.custom || []) {
     if (!custom || !custom.id) continue;
+    const base = BUILTIN_BOX_LABELS[custom.baseType] || 'Note';
     items.push({
       id: `box:custom:${custom.id}`,
       label: (custom.title || 'Custom box').trim() || 'Custom box',
-      group: 'Box'
+      group: 'Custom boxes',
+      description: `Your box, ${base} style`
     });
   }
   return items;

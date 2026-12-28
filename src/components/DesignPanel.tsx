@@ -1,11 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   X,
+  ChevronDown,
+  Search,
   Palette,
   Type,
   LayoutGrid,
   Check,
   Bookmark,
+  Pencil,
   Trash2,
   RotateCcw,
   Heading,
@@ -54,6 +57,13 @@ import {
   makeCustomBoxId,
   resolveCalloutConfig
 } from '../utils/calloutRules';
+import {
+  applyQuickSet,
+  loadQuickSets,
+  pickChangedOptions,
+  saveQuickSets,
+  type QuickSet
+} from '../utils/quickSets';
 
 export type DesignTab = 'theme' | 'page' | 'text' | 'headings' | 'boxes' | 'header';
 
@@ -65,7 +75,6 @@ export interface DesignPanelProps {
   /** Block currently selected on the page; its settings card is pinned at the top of the panel. */
   selectedBlock?: ParsedBlock | null;
   onApplySelectedType?: (choice: BlockTypeChoice) => void;
-  onEditSelected?: () => void;
   onClearSelection?: () => void;
 }
 
@@ -699,6 +708,148 @@ const AddCustomBoxForm: React.FC<{
   );
 };
 
+interface TypePickerOption {
+  id: BlockTypeChoice;
+  label: string;
+  group: 'Text' | 'Boxes' | 'Custom boxes';
+  description: string;
+}
+
+const TEXT_PICKER_OPTIONS: TypePickerOption[] = [
+  { id: 'paragraph', label: 'Paragraph', group: 'Text', description: 'Normal body text' },
+  { id: 'heading-1', label: 'Heading 1', group: 'Text', description: 'Largest section title' },
+  { id: 'heading-2', label: 'Heading 2', group: 'Text', description: 'Section subtitle' },
+  { id: 'heading-3', label: 'Heading 3', group: 'Text', description: 'Small subsection title' },
+  { id: 'quote', label: 'Quote', group: 'Text', description: 'Indented quotation' }
+];
+
+const TYPE_PICKER_GROUPS: TypePickerOption['group'][] = ['Text', 'Boxes', 'Custom boxes'];
+
+const TypePicker: React.FC<{
+  value: string;
+  boxMenu: Array<{ id: string; label: string; group: string; description: string }>;
+  onSelect: (choice: BlockTypeChoice) => void;
+}> = ({ value, boxMenu, onSelect }) => {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) setQuery('');
+  }, [open]);
+
+  const options: TypePickerOption[] = [
+    ...TEXT_PICKER_OPTIONS,
+    ...boxMenu.map((opt) => ({
+      id: opt.id as BlockTypeChoice,
+      label: opt.label,
+      group: (opt.group === 'Custom boxes' ? 'Custom boxes' : 'Boxes') as TypePickerOption['group'],
+      description: opt.description
+    }))
+  ];
+  const current = options.find((opt) => opt.id === value);
+  const needle = query.trim().toLowerCase();
+  const filtered = needle
+    ? options.filter((opt) =>
+        `${opt.label} ${opt.description} ${opt.group}`.toLowerCase().includes(needle)
+      )
+    : options;
+
+  return (
+    <div ref={rootRef} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen((prev) => !prev)}
+        aria-haspopup="listbox"
+        aria-expanded={open}
+        aria-label="Change selected block type"
+        className="w-full text-left text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-white hover:border-neutral-400 flex items-center justify-between gap-2 cursor-pointer"
+      >
+        <span className="truncate font-semibold text-neutral-900">{current?.label || 'Choose type'}</span>
+        <ChevronDown className="w-3.5 h-3.5 shrink-0 text-neutral-500" />
+      </button>
+
+      {open && (
+        <div className="absolute left-0 right-0 mt-1 z-50 rounded-xl bg-white border border-neutral-200 shadow-2xl overflow-hidden">
+          <div className="flex items-center gap-1.5 px-2.5 py-2 border-b border-neutral-100">
+            <Search className="w-3.5 h-3.5 shrink-0 text-neutral-400" />
+            <input
+              autoFocus
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search types…"
+              aria-label="Search types"
+              className="flex-1 min-w-0 text-xs outline-none bg-transparent"
+            />
+          </div>
+          <div role="listbox" className="max-h-64 overflow-y-auto py-1">
+            {filtered.length === 0 && (
+              <div className="px-3 py-2 text-[11px] text-neutral-400">No matching type</div>
+            )}
+            {TYPE_PICKER_GROUPS.map((group) => {
+              const groupItems = filtered.filter((opt) => opt.group === group);
+              if (groupItems.length === 0) return null;
+              return (
+                <div key={group}>
+                  <div className="px-3 pt-2 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                    {group}
+                  </div>
+                  {groupItems.map((opt) => {
+                    const active = opt.id === value;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onClick={() => {
+                          onSelect(opt.id);
+                          setOpen(false);
+                        }}
+                        className={`w-full text-left px-3 py-1.5 flex items-start justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
+                          active ? 'bg-sky-50' : ''
+                        }`}
+                      >
+                        <span className="min-w-0">
+                          <span
+                            className={`block truncate text-xs ${
+                              active ? 'font-bold text-neutral-950' : 'font-medium text-neutral-800'
+                            }`}
+                          >
+                            {opt.label}
+                          </span>
+                          <span className="block text-[10px] text-neutral-500 truncate">{opt.description}</span>
+                        </span>
+                        {active && <Check className="w-3.5 h-3.5 text-sky-700 shrink-0 mt-0.5" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
 function describeBlockKind(block: ParsedBlock): string {
   switch (block.type) {
     case 'callout': {
@@ -754,14 +905,19 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   onActiveTabChange,
   selectedBlock,
   onApplySelectedType,
-  onEditSelected,
   onClearSelection
 }) => {
   const [presets, setPresets] = useState<SavedStylePreset[]>([]);
   const [presetName, setPresetName] = useState('');
+  const [quickSets, setQuickSets] = useState<QuickSet[]>([]);
+  const [savingQuickSet, setSavingQuickSet] = useState(false);
+  const [quickSetName, setQuickSetName] = useState('');
+  const [renamingQuickSetId, setRenamingQuickSetId] = useState<string | null>(null);
+  const [renameQuickSetName, setRenameQuickSetName] = useState('');
 
   useEffect(() => {
     setPresets(loadPresets());
+    setQuickSets(loadQuickSets());
   }, []);
 
   const resolved = useMemo(() => resolveDocumentStyle(config), [config]);
@@ -954,6 +1110,55 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
     }
   };
 
+  /* ------------------------------------------------------------------ */
+  /* My quick sets: only the options the user picked, saved locally.      */
+  /* ------------------------------------------------------------------ */
+
+  const pickedOptions = pickChangedOptions(config);
+  const pickedCount = Object.keys(pickedOptions).length;
+
+  const persistQuickSets = (next: QuickSet[]) => {
+    setQuickSets(next);
+    saveQuickSets(next);
+  };
+
+  const handleSaveQuickSet = () => {
+    if (pickedCount === 0) return;
+    const name = quickSetName.trim() || `My set ${quickSets.length + 1}`;
+    const set: QuickSet = {
+      id: `quick-set-${Date.now()}`,
+      name,
+      savedAt: Date.now(),
+      options: pickedOptions
+    };
+    persistQuickSets([set, ...quickSets].slice(0, 20));
+    setQuickSetName('');
+    setSavingQuickSet(false);
+  };
+
+  const handleApplyQuickSet = (set: QuickSet) => {
+    onChangeConfig(applyQuickSet(config, set));
+  };
+
+  const handleDeleteQuickSet = (id: string) => {
+    persistQuickSets(quickSets.filter((s) => s.id !== id));
+    if (renamingQuickSetId === id) setRenamingQuickSetId(null);
+  };
+
+  const startRenameQuickSet = (set: QuickSet) => {
+    setRenamingQuickSetId(set.id);
+    setRenameQuickSetName(set.name);
+  };
+
+  const commitRenameQuickSet = (id: string) => {
+    const name = renameQuickSetName.trim();
+    if (name) {
+      persistQuickSets(quickSets.map((s) => (s.id === id ? { ...s, name } : s)));
+    }
+    setRenamingQuickSetId(null);
+    setRenameQuickSetName('');
+  };
+
   const selectedTypeValue = selectedBlock
     ? selectedBlock.type === 'callout'
       ? `box:${selectedBlock.calloutStyleId || selectedBlock.calloutType || 'note'}`
@@ -993,6 +1198,157 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
 
       {/* Scrollable Content Area */}
       <div className="p-4 overflow-y-auto overscroll-contain flex-1 space-y-4 text-neutral-800">
+        <div className="rounded-2xl border border-neutral-200 bg-neutral-50/70 p-3 space-y-2" data-quick-sets>
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+              My quick sets
+            </span>
+            {!savingQuickSet && (
+              <button
+                type="button"
+                data-quick-set-save-open
+                onClick={() => {
+                  setQuickSetName('');
+                  setSavingQuickSet(true);
+                }}
+                disabled={pickedCount === 0}
+                title={
+                  pickedCount === 0
+                    ? 'Change some design options first. Only changed options are saved.'
+                    : `Save the ${pickedCount} changed option${pickedCount === 1 ? '' : 's'} as a named set`
+                }
+                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full border border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <Bookmark className="w-3 h-3" /> Save my options
+              </button>
+            )}
+          </div>
+
+          {savingQuickSet && (
+            <div className="flex items-center gap-1.5">
+              <input
+                autoFocus
+                value={quickSetName}
+                onChange={(e) => setQuickSetName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveQuickSet();
+                  if (e.key === 'Escape') setSavingQuickSet(false);
+                }}
+                placeholder="Name this set (e.g. Exam look)"
+                aria-label="Quick set name"
+                className="flex-1 min-w-0 text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+              />
+              <button
+                type="button"
+                data-quick-set-save-commit
+                onClick={handleSaveQuickSet}
+                className="px-2.5 py-1.5 rounded-lg bg-neutral-900 text-white text-[11px] font-semibold hover:bg-neutral-800 cursor-pointer"
+              >
+                Save
+              </button>
+              <button
+                type="button"
+                onClick={() => setSavingQuickSet(false)}
+                aria-label="Cancel saving quick set"
+                className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
+
+          {quickSets.length === 0 && !savingQuickSet ? (
+            <p className="text-[10px] text-neutral-500 leading-snug">
+              Save only the options you changed. Apply them to any chapter in one click.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {quickSets.map((set) => {
+                const optionCount = Object.keys(set.options).length;
+                const renaming = renamingQuickSetId === set.id;
+                return (
+                  <div
+                    key={set.id}
+                    data-quick-set-row={set.name}
+                    className="flex items-center gap-1.5 p-2 rounded-xl border border-neutral-200 bg-white"
+                  >
+                    {renaming ? (
+                      <>
+                        <input
+                          autoFocus
+                          value={renameQuickSetName}
+                          onChange={(e) => setRenameQuickSetName(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') commitRenameQuickSet(set.id);
+                            if (e.key === 'Escape') setRenamingQuickSetId(null);
+                          }}
+                          aria-label="Rename quick set"
+                          className="flex-1 min-w-0 text-xs px-2 py-1 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => commitRenameQuickSet(set.id)}
+                          title="Save name"
+                          aria-label={`Save name for ${set.name}`}
+                          className="p-1.5 text-neutral-600 hover:text-neutral-950 cursor-pointer"
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setRenamingQuickSetId(null)}
+                          title="Cancel rename"
+                          aria-label={`Cancel rename for ${set.name}`}
+                          className="p-1.5 text-neutral-400 hover:text-neutral-950 cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <div className="flex-1 min-w-0">
+                          <div className="text-xs font-semibold text-neutral-900 truncate">{set.name}</div>
+                          <div className="text-[10px] text-neutral-400">
+                            {optionCount} option{optionCount === 1 ? '' : 's'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          data-quick-set-apply={set.name}
+                          onClick={() => handleApplyQuickSet(set)}
+                          className="px-2 py-1 rounded-lg bg-neutral-900 text-white text-[10px] font-semibold hover:bg-neutral-800 cursor-pointer"
+                        >
+                          Apply
+                        </button>
+                        <button
+                          type="button"
+                          data-quick-set-rename={set.name}
+                          onClick={() => startRenameQuickSet(set)}
+                          title="Rename set"
+                          aria-label={`Rename ${set.name}`}
+                          className="p-1.5 text-neutral-500 hover:text-neutral-950 cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          data-quick-set-delete={set.name}
+                          onClick={() => handleDeleteQuickSet(set.id)}
+                          title="Delete set"
+                          aria-label={`Delete ${set.name}`}
+                          className="p-1.5 text-neutral-400 hover:text-rose-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
         {selectedBlock && (
           <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2" data-selected-block-card>
             <div className="flex items-center justify-between gap-2">
@@ -1010,37 +1366,16 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             <div className="text-sm font-bold text-neutral-900 truncate" title={selectedKindLabel}>
               {selectedKindLabel}
             </div>
-            <label className="block">
+            <div className="block">
               <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Type</span>
-              <select
-                value={selectedTypeValue}
-                onChange={(e) => onApplySelectedType?.(e.target.value as BlockTypeChoice)}
-                className="mt-1 w-full text-xs px-2.5 py-2 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500 cursor-pointer"
-                aria-label="Change selected block type"
-              >
-                <optgroup label="Text">
-                  <option value="paragraph">Paragraph</option>
-                  <option value="heading-1">Heading 1</option>
-                  <option value="heading-2">Heading 2</option>
-                  <option value="heading-3">Heading 3</option>
-                  <option value="quote">Quote</option>
-                </optgroup>
-                <optgroup label="Boxes">
-                  {blockMenu.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
-            </label>
-            <button
-              type="button"
-              onClick={onEditSelected}
-              className="w-full inline-flex items-center justify-center gap-1.5 px-3 py-1.5 rounded-lg bg-neutral-900 text-white text-xs font-semibold hover:bg-neutral-800 cursor-pointer"
-            >
-              Edit on page
-            </button>
+              <div className="mt-1">
+                <TypePicker
+                  value={selectedTypeValue}
+                  boxMenu={blockMenu}
+                  onSelect={(choice) => onApplySelectedType?.(choice)}
+                />
+              </div>
+            </div>
             <p className="text-[10px] text-neutral-500 leading-snug">{selectedScopeHint}</p>
           </div>
         )}

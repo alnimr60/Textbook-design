@@ -14,10 +14,12 @@ import {
   Calculator,
   HelpCircle,
   Check,
+  Pencil,
+  ChevronRight,
+  Palette,
   Table as TableIcon,
   ArrowRight,
-  GitBranch,
-  SlidersHorizontal
+  GitBranch
 } from 'lucide-react';
 import {
   BlockTypeChoice,
@@ -40,7 +42,7 @@ import {
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
 import { getPageDimensionsPx } from '../utils/pageSizes';
-import { BlockInlineEditor, EditorBar as InlineEditorBar } from './BlockInlineEditor';
+import { BlockInlineEditor } from './BlockInlineEditor';
 import { EditableText } from './EditableText';
 
 export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
@@ -59,6 +61,8 @@ export interface RendererEditingHooks {
   onStartEditMeta: (field: EditableMetaField) => void;
   onCommitMeta: (patch: Partial<ChapterMetadata>) => void;
   onEndEditMeta: () => void;
+  /** Opens the Design panel at the tab for this block (Style action). */
+  onOpenStyle?: (id: string) => void;
 }
 
 export interface BoxMenuOption {
@@ -82,116 +86,15 @@ export interface TextbookRendererProps {
   onPageCountChange?: (count: number) => void;
 }
 
-const BLOCK_TYPE_CHOICES: Array<{ id: BlockTypeChoice; label: string; group: string }> = [
+const TEXT_MENU_CHOICES: Array<{ id: BlockTypeChoice; label: string; group: 'Text' }> = [
   { id: 'paragraph', label: 'Paragraph', group: 'Text' },
   { id: 'heading-1', label: 'Heading 1', group: 'Text' },
   { id: 'heading-2', label: 'Heading 2', group: 'Text' },
   { id: 'heading-3', label: 'Heading 3', group: 'Text' },
-  { id: 'quote', label: 'Quote', group: 'Text' },
-  { id: 'callout:note', label: 'Note', group: 'Callout' },
-  { id: 'callout:definition', label: 'Definition', group: 'Callout' },
-  { id: 'callout:key-takeaway', label: 'Key takeaway', group: 'Callout' },
-  { id: 'callout:example', label: 'Example', group: 'Callout' },
-  { id: 'callout:case-study', label: 'Case study', group: 'Callout' },
-  { id: 'callout:warning', label: 'Warning', group: 'Callout' },
-  { id: 'callout:theorem', label: 'Theorem', group: 'Callout' },
-  { id: 'callout:summary', label: 'Summary', group: 'Callout' },
-  { id: 'callout:so-what', label: 'So what? factor', group: 'Callout' }
+  { id: 'quote', label: 'Quote', group: 'Text' }
 ];
 
-function currentChoiceForBlock(block: ParsedBlock): string {
-  if (block.type === 'callout' && block.calloutType) return `callout:${block.calloutType}`;
-  if (block.type === 'lead-paragraph') return 'paragraph';
-  return block.type;
-}
-
-const BlockTypeChrome: React.FC<{
-  block: ParsedBlock;
-  onChoice: (choice: BlockTypeChoice) => void;
-  children: React.ReactNode;
-}> = ({ block, onChoice, children }) => {
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const current = currentChoiceForBlock(block);
-
-  React.useEffect(() => {
-    if (!open) return;
-    const handlePointerDown = (event: MouseEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setOpen(false);
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    document.addEventListener('keydown', handleKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', handlePointerDown);
-      document.removeEventListener('keydown', handleKeyDown);
-    };
-  }, [open]);
-
-  return (
-    <div ref={rootRef} className="group/block relative" data-block-type={block.type}>
-      {children}
-      <div className="no-print print:hidden absolute right-0 -top-3 z-30 opacity-70 sm:opacity-0 sm:group-hover/block:opacity-100 focus-within:opacity-100 transition-opacity duration-150">
-        <button
-          type="button"
-          onClick={() => setOpen((prev) => !prev)}
-          title="Change this block's type"
-          aria-label="Change block type"
-          aria-expanded={open}
-          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-white text-neutral-600 border border-neutral-300 shadow-sm hover:text-neutral-950 hover:border-neutral-500 cursor-pointer select-none"
-        >
-          <SlidersHorizontal className="w-3 h-3" />
-          Type
-        </button>
-
-        {open && (
-          <div className="absolute right-0 top-full mt-1 w-48 max-h-72 overflow-y-auto rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-xs text-neutral-800 z-50">
-            {['Text', 'Callout'].map((group) => (
-              <div key={group}>
-                <div className="px-3 pt-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
-                  {group}
-                </div>
-                {BLOCK_TYPE_CHOICES.filter((opt) => opt.group === group).map((opt) => {
-                  const active = current === opt.id;
-                  return (
-                    <button
-                      key={opt.id}
-                      type="button"
-                      onClick={() => {
-                        onChoice(opt.id);
-                        setOpen(false);
-                      }}
-                      className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
-                        active ? 'font-bold text-neutral-950 bg-neutral-50' : 'font-medium text-neutral-700'
-                      }`}
-                    >
-                      <span>{opt.label}</span>
-                      {active && <Check className="w-3.5 h-3.5 text-neutral-900 shrink-0" />}
-                    </button>
-                  );
-                })}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
-};
-
-const TEXT_TYPE_CHOICES: Array<{ id: BlockTypeChoice; label: string }> = [
-  { id: 'paragraph', label: 'Paragraph' },
-  { id: 'heading-1', label: 'Heading 1' },
-  { id: 'heading-2', label: 'Heading 2' },
-  { id: 'heading-3', label: 'Heading 3' },
-  { id: 'quote', label: 'Quote' }
-];
-
-const FALLBACK_BOX_CHOICES: BoxMenuOption[] = [
+const FALLBACK_BOX_MENU: BoxMenuOption[] = [
   { id: 'box:note', label: 'Note' },
   { id: 'box:definition', label: 'Definition' },
   { id: 'box:key-takeaway', label: 'Key takeaway' },
@@ -203,43 +106,171 @@ const FALLBACK_BOX_CHOICES: BoxMenuOption[] = [
   { id: 'box:so-what', label: 'So what?' }
 ];
 
-function blockTypeTagLabel(block: ParsedBlock): string {
-  switch (block.type) {
-    case 'paragraph':
-    case 'lead-paragraph':
-      return 'Text';
-    case 'heading-1':
-      return 'H1';
-    case 'heading-2':
-      return 'H2';
-    case 'heading-3':
-      return 'H3';
-    case 'callout':
-      return (block.title || block.calloutType || 'Box').replace(/\s+/g, ' ').trim().slice(0, 16) || 'Box';
-    case 'list-unordered':
-    case 'list-ordered':
-      return 'List';
-    case 'table':
-      return 'Table';
-    case 'question-mcq':
-    case 'question-open':
-    case 'question-matching':
-      return 'Question';
-    case 'quote':
-    case 'pullquote':
-      return 'Quote';
-    default:
-      return block.type.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
-  }
-}
+/** Small Word-like right-click menu for one block. Preview only. */
+const BlockContextMenu: React.FC<{
+  x: number;
+  y: number;
+  block: ParsedBlock;
+  boxMenu: BoxMenuOption[];
+  onEditText: () => void;
+  onChangeType: (choice: BlockTypeChoice) => void;
+  onStyle: () => void;
+  /** Style is a phone-only shortcut for now (desktop panel is always visible). */
+  showStyle: boolean;
+  onClose: () => void;
+}> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showStyle, onClose }) => {
+  const [submenuOpen, setSubmenuOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-function currentTypeChoice(block: ParsedBlock): string {
-  if (block.type === 'callout') {
-    const styleId = block.calloutStyleId || block.calloutType || 'note';
-    return `box:${styleId}`;
-  }
-  if (block.type === 'lead-paragraph') return 'paragraph';
-  return block.type;
+  useEffect(() => {
+    const onPointerDown = (event: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(event.target as Node)) onClose();
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    window.addEventListener('scroll', onClose, true);
+    window.addEventListener('resize', onClose);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('scroll', onClose, true);
+      window.removeEventListener('resize', onClose);
+    };
+  }, [onClose]);
+
+  const menuWidth = 184;
+  const menuHeight = 172;
+  const left = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8));
+  const openSubmenuLeft = left + menuWidth + 220 > window.innerWidth;
+
+  const boxes = boxMenu.length > 0 ? boxMenu : FALLBACK_BOX_MENU;
+  const options: Array<{ id: BlockTypeChoice; label: string; group: 'Text' | 'Boxes' | 'Custom boxes' }> = [
+    ...TEXT_MENU_CHOICES,
+    ...boxes.map((opt) => ({
+      id: opt.id as BlockTypeChoice,
+      label: opt.label,
+      group: (opt.group === 'Custom boxes' ? 'Custom boxes' : 'Boxes') as 'Custom boxes' | 'Boxes'
+    }))
+  ];
+  const activeChoice =
+    block.type === 'callout'
+      ? `box:${block.calloutStyleId || block.calloutType || 'note'}`
+      : block.type === 'lead-paragraph'
+      ? 'paragraph'
+      : block.type;
+
+  const itemClass = 'w-full text-left px-3 py-1.5 flex items-center gap-2 hover:bg-neutral-100 cursor-pointer text-xs text-neutral-800';
+
+  return (
+    <div
+      ref={rootRef}
+      data-block-context-menu
+      role="menu"
+      aria-label="Block menu"
+      className="fixed z-[80] w-[184px] rounded-lg border border-neutral-200 bg-white shadow-xl py-1 text-xs text-neutral-800 no-print"
+      style={{ left, top }}
+      onContextMenu={(e) => e.preventDefault()}
+      onClick={(e) => e.stopPropagation()}
+    >
+      <button type="button" role="menuitem" data-menu-action="edit" className={itemClass} onClick={onEditText}>
+        <Pencil className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+        <span>Edit text</span>
+      </button>
+
+      <div
+        className="relative"
+        onMouseEnter={() => setSubmenuOpen(true)}
+        onMouseLeave={() => setSubmenuOpen(false)}
+      >
+        <button
+          type="button"
+          role="menuitem"
+          data-menu-action="type"
+          aria-haspopup="menu"
+          aria-expanded={submenuOpen}
+          className={`${itemClass} justify-between`}
+          onClick={() => setSubmenuOpen(true)}
+        >
+          <span className="flex items-center gap-2">
+            <SlidersHorizontalIcon />
+            <span>Change type</span>
+          </span>
+          <ChevronRight className="w-3 h-3 text-neutral-400 shrink-0" />
+        </button>
+
+        {submenuOpen && (
+          <div
+            role="menu"
+            aria-label="Change type"
+            data-type-submenu
+            className={`absolute top-0 ${openSubmenuLeft ? 'right-full mr-0.5' : 'left-full ml-0.5'} w-[216px] max-h-[300px] overflow-y-auto rounded-lg border border-neutral-200 bg-white shadow-xl py-1 z-[81]`}
+          >
+            {(['Text', 'Boxes', 'Custom boxes'] as const).map((group) => {
+              const groupItems = options.filter((opt) => opt.group === group);
+              if (groupItems.length === 0) return null;
+              return (
+                <div key={group}>
+                  <div className="px-3 pt-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                    {group}
+                  </div>
+                  {groupItems.map((opt) => {
+                    const active = activeChoice === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={active}
+                        data-type-choice={opt.id}
+                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-100 cursor-pointer text-xs ${
+                          active ? 'font-bold text-neutral-950 bg-sky-50' : 'font-medium text-neutral-700'
+                        }`}
+                        onClick={() => onChangeType(opt.id)}
+                      >
+                        <span className="truncate">{opt.label}</span>
+                        {active && <Check className="w-3.5 h-3.5 text-sky-700 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {showStyle && (
+        <>
+          <div className="my-1 border-t border-neutral-100" />
+          <button type="button" role="menuitem" data-menu-action="style" className={itemClass} onClick={onStyle}>
+            <Palette className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            <span>Style</span>
+          </button>
+        </>
+      )}
+    </div>
+  );
+};
+
+/** Small sliders glyph for the menu row (reuses the shared lucide icon set). */
+function SlidersHorizontalIcon() {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5 text-neutral-500 shrink-0" aria-hidden="true">
+      <line x1="4" x2="4" y1="21" y2="14" />
+      <line x1="4" x2="4" y1="10" y2="3" />
+      <line x1="12" x2="12" y1="21" y2="12" />
+      <line x1="12" x2="12" y1="8" y2="3" />
+      <line x1="20" x2="20" y1="21" y2="16" />
+      <line x1="20" x2="20" y1="12" y2="3" />
+      <line x1="2" x2="6" y1="14" y2="14" />
+      <line x1="10" x2="14" y1="8" y2="8" />
+      <line x1="18" x2="22" y1="16" y2="16" />
+    </svg>
+  );
 }
 
 const EditableBlockShell: React.FC<{
@@ -248,12 +279,9 @@ const EditableBlockShell: React.FC<{
   editing: RendererEditingHooks;
   config: TextbookConfig;
   docStyle: ResolvedDocumentStyle;
-  boxMenu: BoxMenuOption[];
-  onBlockTypeChoice?: (overrideKey: string, choice: BlockTypeChoice) => void;
+  onOpenContextMenu?: (blockId: string, x: number, y: number) => void;
   children: React.ReactNode;
-}> = ({ pageBlock, sourceBlock, editing, config, docStyle, boxMenu, onBlockTypeChoice, children }) => {
-  const [menuOpen, setMenuOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
+}> = ({ pageBlock, sourceBlock, editing, config, docStyle, onOpenContextMenu, children }) => {
   const sourceId = pageBlock.sourceId || pageBlock.id;
   const selected = editing.selectedBlockId === sourceId;
   const isEditing = editing.editingBlockId === sourceId && Boolean(sourceBlock);
@@ -262,46 +290,14 @@ const EditableBlockShell: React.FC<{
     pageBlock.sourceItemOffset === 0 ||
     pageBlock.id === `${sourceId}-a`;
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(event.target as Node)) setMenuOpen(false);
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenuOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen]);
-
   if (isEditing && !isFirstPiece) return null;
 
-  const menu = boxMenu.length > 0 ? boxMenu : FALLBACK_BOX_CHOICES;
-  const activeChoice = currentTypeChoice(sourceBlock || pageBlock);
-  const overrideKey = pageBlock.overrideKey;
   const editingNow = isEditing && Boolean(sourceBlock);
-
-  const applyChoice = (choice: BlockTypeChoice) => {
-    // Commit any open editor draft before the type changes, so typed words are never lost.
-    const active = document.activeElement as HTMLElement | null;
-    if (active && typeof active.blur === 'function') active.blur();
-    onBlockTypeChoice?.(overrideKey!, choice);
-    setMenuOpen(false);
-  };
 
   return (
     <div
-      ref={menuRef}
       className={`group/edit relative rounded-sm ${
-        selected
-          ? 'ring-2 ring-sky-500/70'
-          : editingNow
-          ? ''
-          : 'hover:ring-1 hover:ring-sky-300/70'
+        selected ? 'ring-1 ring-sky-500/70' : editingNow ? '' : 'hover:ring-1 hover:ring-sky-300/70'
       }`}
       data-block-id={sourceId}
       data-block-type={pageBlock.type}
@@ -309,6 +305,12 @@ const EditableBlockShell: React.FC<{
       onClick={(e) => {
         e.stopPropagation();
         editing.onSelectBlock(sourceId);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        editing.onSelectBlock(sourceId);
+        onOpenContextMenu?.(sourceId, e.clientX, e.clientY);
       }}
     >
       {editingNow && sourceBlock ? (
@@ -333,83 +335,6 @@ const EditableBlockShell: React.FC<{
           }}
         >
           {children}
-        </div>
-      )}
-
-      {onBlockTypeChoice && overrideKey && (
-        <div
-          className={`no-print print:hidden absolute -top-3 right-0 z-30 ${
-            menuOpen || selected
-              ? 'opacity-100'
-              : 'opacity-95 md:opacity-0 md:group-hover/edit:opacity-100 md:focus-within:opacity-100'
-          } transition-opacity duration-150`}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button
-            type="button"
-            title="Change this block's type"
-            aria-label="Change block type"
-            aria-expanded={menuOpen}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={(e) => {
-              e.stopPropagation();
-              editing.onSelectBlock(sourceId);
-              setMenuOpen((prev) => !prev);
-            }}
-            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold border shadow-sm cursor-pointer select-none max-w-[150px] ${
-              selected || menuOpen
-                ? 'bg-neutral-900 text-white border-neutral-900'
-                : 'bg-white text-neutral-600 border-neutral-300 hover:text-neutral-950 hover:border-neutral-500'
-            }`}
-          >
-            <SlidersHorizontal className="w-3 h-3 shrink-0" />
-            <span className="truncate">{blockTypeTagLabel(sourceBlock || pageBlock)}</span>
-          </button>
-
-          {menuOpen && (
-            <div className="absolute right-0 top-full mt-1 w-52 max-h-80 overflow-y-auto rounded-xl bg-white border border-neutral-200 shadow-2xl py-1 text-xs text-neutral-800 z-50">
-              <div className="px-3 pt-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
-                Text
-              </div>
-              {TEXT_TYPE_CHOICES.map((opt) => {
-                const active = activeChoice === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applyChoice(opt.id)}
-                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
-                      active ? 'font-bold text-neutral-950 bg-neutral-50' : 'font-medium text-neutral-700'
-                    }`}
-                  >
-                    <span>{opt.label}</span>
-                    {active && <Check className="w-3.5 h-3.5 text-neutral-900 shrink-0" />}
-                  </button>
-                );
-              })}
-              <div className="px-3 pt-2 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400 border-t border-neutral-100 mt-1">
-                Boxes
-              </div>
-              {menu.map((opt) => {
-                const active = activeChoice === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => applyChoice(opt.id as BlockTypeChoice)}
-                    className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
-                      active ? 'font-bold text-neutral-950 bg-neutral-50' : 'font-medium text-neutral-700'
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                    {active && <Check className="w-3.5 h-3.5 text-neutral-900 shrink-0" />}
-                  </button>
-                );
-              })}
-            </div>
-          )}
         </div>
       )}
     </div>
@@ -778,7 +703,45 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
     return map;
   }, [editing?.sourceBlocks, blocks]);
 
-  const resolvedBoxMenu = boxMenu || [];
+  const [contextMenu, setContextMenu] = useState<{ blockId: string; x: number; y: number } | null>(null);
+  // Read the viewport directly so the menu matches the current layout even after a resize.
+  const isDesktopViewport = window.matchMedia('(min-width: 1024px)').matches;
+
+  // The right-click menu belongs to the preview only; closing the editor or changing docs closes it.
+  useEffect(() => {
+    if (!editing) setContextMenu(null);
+  }, [editing]);
+
+  const closeContextMenu = () => setContextMenu(null);
+
+  const contextMenuBlock = contextMenu
+    ? sourceById.get(contextMenu.blockId) || blocks.find((b) => b.id === contextMenu.blockId) || null
+    : null;
+
+  const handleMenuEditText = () => {
+    if (!contextMenu || !editing) return;
+    const id = contextMenu.blockId;
+    setContextMenu(null);
+    editing.onSelectBlock(id);
+    editing.onStartEditBlock(id);
+  };
+
+  const handleMenuChangeType = (choice: BlockTypeChoice) => {
+    if (!contextMenuBlock || !editing) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function') active.blur();
+    const overrideKey = contextMenuBlock.overrideKey;
+    if (overrideKey) onBlockTypeChoice?.(overrideKey, choice);
+    setContextMenu(null);
+  };
+
+  const handleMenuStyle = () => {
+    if (!contextMenu || !editing) return;
+    const id = contextMenu.blockId;
+    setContextMenu(null);
+    editing.onSelectBlock(id);
+    editing.onOpenStyle?.(id);
+  };
 
   const renderEpigraphBody = (): React.ReactNode => {
     if (!firstBlock) return null;
@@ -817,8 +780,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         editing={editing}
         config={config}
         docStyle={docStyle}
-        boxMenu={resolvedBoxMenu}
-        onBlockTypeChoice={onBlockTypeChoice}
+        onOpenContextMenu={(blockId, x, y) => setContextMenu({ blockId, x, y })}
       >
         {body}
       </EditableBlockShell>
@@ -837,25 +799,16 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         editing={editing}
         config={config}
         docStyle={docStyle}
-        boxMenu={resolvedBoxMenu}
-        onBlockTypeChoice={onBlockTypeChoice}
+        onOpenContextMenu={(blockId, x, y) => setContextMenu({ blockId, x, y })}
       >
         {renderBlock(block, config, docStyle, idx)}
       </EditableBlockShell>
     );
   };
 
-  // Preview-only block rendering: adds the "Type" correction control when a handler is provided.
-  // Staging/export renders never pass the handler, so exported pages stay pixel-identical.
+  // Plain block rendering; staging/export renders stay pixel-identical to the preview.
   const renderPreviewBlock = (block: ParsedBlock, idx: number, isFluid = false): React.ReactNode => {
-    const content = renderBlock(block, config, docStyle, idx, isFluid);
-    if (!onBlockTypeChoice || !block.overrideKey) return content;
-    const overrideKey = block.overrideKey;
-    return (
-      <BlockTypeChrome block={block} onChoice={(choice) => onBlockTypeChoice(overrideKey, choice)}>
-        {content}
-      </BlockTypeChrome>
-    );
+    return renderBlock(block, config, docStyle, idx, isFluid);
   };
 
   // Fluid Mobile Stream Mode
@@ -1170,9 +1123,6 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                         editing.onStartEditMeta(field);
                       }
                     : undefined;
-                const finishMetaBlur = () => {
-                  (document.activeElement as HTMLElement | null)?.blur();
-                };
                 return (
                   <header
                     className="mb-4 text-center relative border-b pb-4 shrink-0"
@@ -1190,7 +1140,6 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                           data-meta-editing="true"
                           onClick={(e) => e.stopPropagation()}
                         >
-                          <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
                           <EditableText
                             value={metadata.chapterNumber}
                             onChange={(v) => editing.onCommitMeta({ chapterNumber: v })}
@@ -1222,7 +1171,6 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                     {/* Chapter Main Title */}
                     {editing && metaEditing === 'chapterTitle' ? (
                       <div className="relative" data-meta-editing="true" onClick={(e) => e.stopPropagation()}>
-                        <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
                         <EditableText
                           as="h1"
                           value={metadata.chapterTitle}
@@ -1251,7 +1199,6 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                     {/* Subtitle */}
                     {editing && metaEditing === 'chapterSubtitle' ? (
                       <div className="relative max-w-2xl mx-auto" data-meta-editing="true" onClick={(e) => e.stopPropagation()}>
-                        <InlineEditorBar onDone={finishMetaBlur} onCancel={editing.onEndEditMeta} />
                         <EditableText
                           as="p"
                           value={metadata.chapterSubtitle || ''}
@@ -1349,6 +1296,20 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           </div>
         );
       })}
+
+      {editing && contextMenu && contextMenuBlock && (
+        <BlockContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          block={contextMenuBlock}
+          boxMenu={boxMenu || []}
+          onEditText={handleMenuEditText}
+          onChangeType={handleMenuChangeType}
+          onStyle={handleMenuStyle}
+          showStyle={!isDesktopViewport}
+          onClose={closeContextMenu}
+        />
+      )}
     </div>
   );
 };
