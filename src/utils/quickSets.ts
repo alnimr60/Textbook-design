@@ -183,13 +183,51 @@ function deepMerge(base: unknown, patch: unknown): unknown {
   return out;
 }
 
+/** Removes the values that one scope controls so they can be replaced cleanly. */
+function withoutScope(current: TextbookConfig, scope: QuickSetScope): TextbookConfig {
+  const next: TextbookConfig = cloneValue(current);
+  const so: StyleOverrides = next.styleOverrides ? { ...next.styleOverrides } : {};
+  switch (scope) {
+    case 'text':
+      delete so.bodyFont;
+      delete so.bodyFontSize;
+      delete so.bodyLineHeight;
+      delete so.bodyTextColor;
+      break;
+    case 'heading1':
+    case 'heading2':
+    case 'heading3':
+      delete so[scope];
+      break;
+    case 'boxes':
+      next.boxes = {};
+      delete so.callouts;
+      break;
+    case 'page':
+      next.layout = undefined;
+      delete so.pageMargin;
+      break;
+    case 'theme':
+      delete next.accentColor;
+      delete so.colors;
+      break;
+    default:
+      return next;
+  }
+  if (Object.keys(so).length > 0) next.styleOverrides = so;
+  else delete next.styleOverrides;
+  return next;
+}
+
 /**
  * Whole look: replace the config with the saved one.
- * Part: change only the saved part; everything else stays as it is now.
+ * Part: replace only that part; everything else stays as it is now.
+ * The old values of the part are removed first, so a saved "no override"
+ * value also clears an old override.
  */
 export function applyQuickSet(current: TextbookConfig, set: QuickSet): TextbookConfig {
   if (set.scope === 'all') return cloneValue(set.config) as TextbookConfig;
-  return deepMerge(current, set.config) as TextbookConfig;
+  return deepMerge(withoutScope(current, set.scope), set.config) as TextbookConfig;
 }
 
 /** True when the current design matches the part this set controls. */
@@ -250,6 +288,13 @@ export function summarizeQuickSet(set: QuickSet): string {
   }
 }
 
+function uniqueId(sets: QuickSet[], base: string): string {
+  if (!sets.some((set) => set.id === base)) return base;
+  let n = 2;
+  while (sets.some((set) => set.id === `${base}-${n}`)) n += 1;
+  return `${base}-${n}`;
+}
+
 export function nextQuickSetName(sets: QuickSet[], scope: QuickSetScope): string {
   const taken = new Set(sets.map((set) => set.name.trim().toLowerCase()));
   const base = scope === 'all' ? `Look ${sets.length + 1}` : QUICK_SET_SCOPE_LABELS[scope];
@@ -267,7 +312,7 @@ export function createQuickSet(
   now: number = Date.now()
 ): QuickSet {
   return {
-    id: `quick-set-${now}`,
+    id: uniqueId(sets, `quick-set-${now}`),
     name: nextQuickSetName(sets, scope),
     savedAt: now,
     scope,

@@ -43,7 +43,12 @@ import {
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
 import { getPageDimensionsPx } from '../utils/pageSizes';
-import { loadQuickSetState, summarizeQuickSet, type QuickSet } from '../utils/quickSets';
+import {
+  loadQuickSetState,
+  QUICK_SET_SCOPE_LABELS,
+  summarizeQuickSet,
+  type QuickSet
+} from '../utils/quickSets';
 import { BlockInlineEditor } from './BlockInlineEditor';
 import { EditableText } from './EditableText';
 
@@ -265,7 +270,11 @@ const BlockContextMenu: React.FC<{
                 role="menuitemradio"
                 aria-checked={active}
                 data-quick-set-menu={set.name}
-                title={`${summarizeQuickSet(set)} · Apply the whole look`}
+                title={`${summarizeQuickSet(set)} · ${
+                  set.scope === 'all'
+                    ? 'Apply the whole look'
+                    : `Apply ${QUICK_SET_SCOPE_LABELS[set.scope]} only`
+                }`}
                 className={`${itemClass} ${active ? 'bg-sky-50 font-bold text-neutral-950' : ''}`}
                 onClick={() => {
                   onApplyQuickSet(set);

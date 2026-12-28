@@ -34,7 +34,7 @@ export function resolveLayoutSettings(config: Pick<TextbookConfig, 'layout'>): L
   return {
     pageFillPercent:
       typeof saved.pageFillPercent === 'number' && Number.isFinite(saved.pageFillPercent)
-        ? Math.min(100, Math.max(60, saved.pageFillPercent))
+        ? Math.min(100, Math.max(60, Math.round(saved.pageFillPercent)))
         : DEFAULT_LAYOUT_SETTINGS.pageFillPercent,
     keepHeadingsWithNext: saved.keepHeadingsWithNext !== false,
     splitParagraphs: saved.splitParagraphs !== false,

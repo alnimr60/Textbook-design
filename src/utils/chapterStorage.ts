@@ -163,6 +163,7 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
       ['superscript', 'pill', 'bracket', 'hidden'],
       'superscript'
     ) as TextbookConfig['citationStyle'],
+    accentColor: typeof input.accentColor === 'string' ? input.accentColor : undefined,
     styleOverrides,
     boxes,
     layout: sanitizeLayoutSettings(input.layout)
