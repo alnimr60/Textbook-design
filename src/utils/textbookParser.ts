@@ -16,8 +16,9 @@ import {
 import { sanitizeInlineText, isTrailingAiOfferLine } from './textSanitize';
 import { assignOverrideKeys } from './blockKeys';
 import {
-  ResolvedCalloutConfig,
+  lineLooksLikeAnyCalloutLabel,
   matchCalloutLine,
+  ResolvedCalloutConfig,
   resolveCalloutConfig
 } from './calloutRules';
 import {
@@ -794,7 +795,9 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
           if (
             isCalloutTerminator(peekLine, lines, peekIdx, isVerbatim, true) ||
             (lastNonEmptyWasListItem && !isCalloutListLine(peekLine)) ||
-            (startedWithInlineSentence && calloutLines.length === 1 && !isCalloutListLine(peekLine))
+            // A blank line after a single sentence-ending callout starts a new block,
+            // even when that block is a numbered or bulleted list.
+            (startedWithInlineSentence && calloutLines.length === 1)
           ) {
             break;
           }
@@ -3013,7 +3016,7 @@ function tryParseQuestionOrMcq(lines: string[], startIndex: number, blockId: str
 }
 
 function matchStatHeader(text: string): { statValue: string; statLabel: string } | null {
-  const match = text.match(/^(?:STAT|METRIC|KEY\s+STAT|BIG_STAT)\s*[:\-–]\s*(.*?)$/i);
+  const match = text.match(/^(?:STAT|METRIC|KEY\s+STAT|BIG_STAT)\s*[:\-–—]\s*(.*?)$/i);
   if (!match) return null;
   const content = match[1].trim();
   const parts = content.split(/\s*\|\s*/);
@@ -3037,7 +3040,7 @@ function matchStatHeader(text: string): { statValue: string; statLabel: string }
 }
 
 function matchPullQuoteHeader(text: string): { quote: string; author?: string } | null {
-  const match = text.match(/^(?:PULLQUOTE|PULL_QUOTE|FEATURED\s+QUOTE|HIGHLIGHT)\s*[:\-–]\s*(.*?)$/i);
+  const match = text.match(/^(?:PULLQUOTE|PULL_QUOTE|FEATURED\s+QUOTE|HIGHLIGHT)\s*[:\-–—]\s*(.*?)$/i);
   if (!match) return null;
   const content = match[1].trim();
   const quoteMatch = content.match(/^["“']?(.*?)["”']?(?:\s*[—\-–]{1,2}\s*(.*?))?$/);
@@ -3048,7 +3051,7 @@ function matchPullQuoteHeader(text: string): { quote: string; author?: string } 
 }
 
 function matchStepHeader(text: string): { stepNumber: string; title: string; text: string } | null {
-  const match = text.match(/^(?:STEP|PHASE|STAGE|MILESTONE)\s*([0-9A-ZIVXLC]+)?\s*[:\-–]\s*(.*?)$/i);
+  const match = text.match(/^(?:STEP|PHASE|STAGE|MILESTONE)\s*([0-9A-ZIVXLC]+)?\s*[:\-–—]\s*(.*?)$/i);
   if (!match) return null;
   const num = match[1] ? match[1].trim() : '01';
   const content = match[2].trim();
@@ -3076,7 +3079,7 @@ function matchStepHeader(text: string): { stepNumber: string; title: string; tex
 }
 
 function matchFormulaHeader(text: string): { title: string; notation: string; description: string } | null {
-  const match = text.match(/^(?:FORMULA|EQUATION|RELATION|AXIOM_BOX)\s*[:\-–]\s*(.*?)$/i);
+  const match = text.match(/^(?:FORMULA|EQUATION|RELATION|AXIOM_BOX)\s*[:\-–—]\s*(.*?)$/i);
   if (!match) return null;
   const content = match[1].trim();
   const parts = content.split(/\s*\|\s*/);
@@ -3101,7 +3104,7 @@ function matchFormulaHeader(text: string): { title: string; notation: string; de
 }
 
 function matchLeadHeader(text: string): { leadText: string } | null {
-  const match = text.match(/^(?:LEAD|LEAD_IN|ABSTRACT_LEAD|PROLOGUE)\s*[:\-–]\s*(.*?)$/i);
+  const match = text.match(/^(?:LEAD|LEAD_IN|ABSTRACT_LEAD|PROLOGUE)\s*[:\-–—]\s*(.*?)$/i);
   if (!match) return null;
   return {
     leadText: match[1].trim()
@@ -3136,6 +3139,65 @@ function isHeadingLine(text: string): boolean {
   return false;
 }
 
+const PLAIN_HEADING_PHRASES = new Set([
+  'introduction', 'overview', 'background', 'objectives', 'aims', 'definitions',
+  'terminology', 'key terms', 'key concepts', 'causes', 'etiology', 'aetiology',
+  'risk factors', 'pathophysiology', 'pathogenesis', 'mechanisms', 'anatomy',
+  'physiology', 'histology', 'embryology', 'classification', 'types', 'stages',
+  'grades', 'epidemiology', 'incidence', 'prevalence', 'clinical features',
+  'clinical presentation', 'signs', 'symptoms', 'signs and symptoms', 'presentation',
+  'examination', 'investigations', 'diagnosis', 'diagnostic criteria',
+  'differential diagnosis', 'differentials', 'management', 'treatment', 'therapy',
+  'pharmacology', 'medications', 'drugs', 'procedures', 'surgery', 'complications',
+  'prognosis', 'prevention', 'screening', 'follow-up', 'summary', 'key points',
+  'key takeaways', 'conclusion', 'conclusions', 'questions', 'review questions',
+  'practice questions', 'answers', 'references', 'further reading', 'clinical pearls',
+  'pearls', 'red flags', 'warning signs', 'approach', 'algorithm', 'examples',
+  'example', 'note', 'important', 'clinical correlation', 'applied anatomy'
+]);
+
+const MINOR_TITLE_WORDS = new Set([
+  'a', 'an', 'and', 'as', 'at', 'but', 'by', 'for', 'from', 'in', 'into', 'nor',
+  'of', 'on', 'or', 'over', 'per', 'the', 'to', 'via', 'with', 'without'
+]);
+
+/** True for an unmarked standalone section title that should end a callout box. */
+function looksLikePlainSectionHeading(
+  text: string,
+  lines?: string[],
+  idx?: number,
+  afterBlankLine: boolean = false
+): boolean {
+  const t = (text || '').trim();
+  if (t.length < 2 || t.length > 84 || /[.,;:!?|]/.test(t)) return false;
+  if (/^(?:[-*+•◦▪]\s+|\d+[.)]\s+|[a-zA-Z][.)]\s+)/.test(t)) return false;
+  const words = t.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 8) return false;
+  if (!/^[A-Z0-9"“'([]/.test(t)) return false;
+
+  const known = PLAIN_HEADING_PHRASES.has(t.toLowerCase().replace(/[:：]$/, ''));
+  const significant = words.filter((w, i) =>
+    i === 0 || i === words.length - 1 || !MINOR_TITLE_WORDS.has(w.toLowerCase().replace(/[^a-z]/gi, '').toLowerCase())
+  );
+  let capped = 0;
+  for (const w of significant) if (/^[A-Z0-9"“'([]/.test(w)) capped++;
+  const titleLike = significant.length > 0 && capped / significant.length >= 0.75;
+  // Known section words can end a callout on the very next line; other title-like
+  // lines need a blank line before them so multi-paragraph boxes stay intact.
+  if (!known && !(afterBlankLine && titleLike)) return false;
+
+  if (lines !== undefined && idx !== undefined) {
+    for (let i = idx + 1; i < lines.length; i++) {
+      const next = lines[i].trim();
+      if (!next) continue;
+      if (i === idx + 1 && /^[a-z]/.test(next)) return false;
+      if (/^(?:[-*+•◦▪]\s+|\d+[.)]\s+)/.test(next) && !known) return false;
+      break;
+    }
+  }
+  return true;
+}
+
 function isCalloutTerminator(
   text: string,
   lines?: string[],
@@ -3148,6 +3210,10 @@ function isCalloutTerminator(
 
   if (isHeadingLine(t)) return true;
   if (isCalloutHeader(t)) return true;
+  // Known label forms (including disabled boxes such as "So what?") must start a new
+  // block, not be absorbed by the previous box.
+  if (lineLooksLikeAnyCalloutLabel(t)) return true;
+  if (looksLikePlainSectionHeading(t, lines, idx, afterBlankLine)) return true;
   if (t.startsWith('>')) return true;
   if (!isVerbatim && (isUiIconTokenLine(t) || isRecommendedPromoLine(t) || isTrailingAiOfferLine(t) || isPastedQuizChromeLine(t) || isPastedChatImageLinkLine(t))) {
     return true;

@@ -2914,7 +2914,10 @@ function renderBlock(
         block.type === 'heading-1' ? docStyle.heading1 : docStyle.heading2;
       const hStyle = headingToCss(headingToken);
       return (
-        <div className="my-4 avoid-break-after avoid-break-inside [break-inside:avoid]">
+        <div
+          className="my-4 avoid-break-after avoid-break-inside [break-inside:avoid]"
+          data-block-type={block.type}
+        >
           <div
             className="flex items-center gap-2 mb-1 pl-2.5 border-l-4"
             style={{ borderColor: theme.primaryColor }}
@@ -2935,6 +2938,7 @@ function renderBlock(
         <h3
           className="font-bold mt-3 mb-1 avoid-break-after [break-inside:avoid]"
           style={headingToCss(docStyle.heading3)}
+          data-block-type={block.type}
         >
           {renderRichText(block.rawText, theme, config.citationStyle)}
         </h3>

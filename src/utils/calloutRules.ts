@@ -57,6 +57,11 @@ export const LEGACY_EXCLUDED_LABELS: string[] = [
   'high yield'
 ];
 
+const SENTENCE_LABEL_VERBS = new Set([
+  'is', 'are', 'was', 'were', 'be', 'been', 'being', 'has', 'have', 'had',
+  'can', 'could', 'will', 'would', 'should', 'may', 'might', 'must', 'do', 'does', 'did'
+]);
+
 const RESERVED_LABEL_FIRST_WORDS = new Set([
   'table', 'tabular', 'figure', 'fig', 'chart', 'diagram', 'graph', 'source', 'question',
   'questions', 'q', 'mcq', 'mcqs', 'answer', 'answers', 'explanation', 'rationale', 'hint',
@@ -187,17 +192,47 @@ function unwrapLeadingEmphasis(text: string): string {
   return after ? `${inside} ${after}` : inside;
 }
 
+/** True when a dash is part of a number range or sits inside parentheses, not a label separator. */
+function isRangeOrParentheticalDash(line: string, sepIndex: number, sep: string): boolean {
+  if (!/[–—]/.test(sep) && sep !== ' - ') return false;
+  const before = line.slice(0, sepIndex);
+  const after = line.slice(sepIndex + sep.length);
+  const unclosedParens =
+    (before.match(/\(/g) || []).length - (before.match(/\)/g) || []).length;
+  if (unclosedParens > 0 && /\)/.test(after)) return true;
+  if (/\d\s*$/.test(before) && /^\s*\d/.test(after)) return true;
+  return false;
+}
+
 function extractLabelAndRest(text: string): { label: string; rest: string } | null {
   const line = unwrapLeadingEmphasis((text || '').trim());
   // Label: letters/digits/spaces/quotes/question/exclamation/ampersand/hyphen/parens/plus.
   // A dot or comma is deliberately not allowed, so ordinary sentences do not match.
-  const match = line.match(
-    /^([A-Za-z][A-Za-z0-9\s"'“”‘’?&/()+!-]{0,39}?)\s*(?::|—|–|\s-\s)\s*(.*)$/
-  );
-  if (!match) return null;
-  const label = match[1].replace(/\s+/g, ' ').trim();
-  const rest = (match[2] || '').trim();
-  return { label, rest };
+  const separator = /(?::|—|–|\s-\s)/g;
+  let match: RegExpExecArray | null;
+  while ((match = separator.exec(line)) !== null) {
+    if (isRangeOrParentheticalDash(line, match.index, match[0])) continue;
+    const label = line.slice(0, match.index).replace(/\s+/g, ' ').trim();
+    const rest = line.slice(match.index + match[0].length).trim();
+    if (!/^[A-Za-z][A-Za-z0-9\s"'“”‘’?&/()+!-]{0,39}$/.test(label)) continue;
+    return { label, rest };
+  }
+  return null;
+}
+
+/** True for a short, capitalised `Title: Subtitle` rest that belongs to a heading, not a box. */
+function looksLikeTitleRest(rest: string): boolean {
+  const trimmed = (rest || '').trim();
+  if (!trimmed) return false;
+  if (/[.,;:!?]$/.test(trimmed) || /[=+→←|]/.test(trimmed)) return false;
+  const words = trimmed.split(/\s+/).filter(Boolean);
+  if (words.length === 0 || words.length > 6) return false;
+  let capped = 0;
+  for (const word of words) {
+    const clean = word.replace(/^[^A-Za-z0-9]+/, '');
+    if (/^[A-Z]/.test(clean)) capped++;
+  }
+  return capped / words.length >= 0.75;
 }
 
 export function isGenericBoxLabel(label: string): boolean {
@@ -205,6 +240,10 @@ export function isGenericBoxLabel(label: string): boolean {
   if (clean.length < 2 || clean.length > 40) return false;
   const words = clean.split(/\s+/).filter(Boolean);
   if (words.length === 0 || words.length > 4) return false;
+  // A short clause such as "The dispute was clear:" is a sentence, not a label.
+  if (words.some((w) => SENTENCE_LABEL_VERBS.has(w.toLowerCase().replace(/[^a-z]/g, '')))) {
+    return false;
+  }
   const firstWord = normalizeLabelKey(words[0]).split(' ')[0];
   if (RESERVED_LABEL_FIRST_WORDS.has(firstWord)) return false;
   const key = normalizeLabelKey(clean);
@@ -257,6 +296,8 @@ export function matchCalloutLine(text: string, config: ResolvedCalloutConfig): C
   if (RESERVED_LABEL_FIRST_WORDS.has(firstWord)) return null;
   if (!config.autoBoxLabels) return null;
   if (!isGenericBoxLabel(label)) return null;
+  // A plain `Title: Subtitle` line is a heading, not an unlabelled note box.
+  if (looksLikeTitleRest(rest)) return null;
 
   return {
     type: 'note',
@@ -270,6 +311,26 @@ export function matchCalloutLine(text: string, config: ResolvedCalloutConfig): C
 /** Fast check used by the structure pass to avoid promoting a callout line to a heading. */
 export function lineLooksLikeCallout(text: string, config: ResolvedCalloutConfig): boolean {
   return matchCalloutLine(text, config) !== null;
+}
+
+/**
+ * True when a line has a callout-label shape that should start a new block.
+ * Unlike `lineLooksLikeCallout`, this also catches known built-in labels that are
+ * currently disabled (for example "So what?" when the box is off) so they don't get
+ * swallowed into the previous box. It never turns the line into a callout by itself.
+ */
+export function lineLooksLikeAnyCalloutLabel(text: string): boolean {
+  const extracted = extractLabelAndRest(text);
+  if (!extracted) return false;
+  const key = normalizeLabelKey(extracted.label);
+  if (!key) return false;
+  for (const triggers of Object.values(DEFAULT_BOX_TRIGGERS)) {
+    if (triggers.includes(key)) return true;
+  }
+  // Generic short labels (same safety rules as auto-detected boxes).
+  const firstWord = key.split(' ')[0];
+  if (RESERVED_LABEL_FIRST_WORDS.has(firstWord)) return false;
+  return isGenericBoxLabel(extracted.label);
 }
 
 export function makeCustomBoxId(): string {

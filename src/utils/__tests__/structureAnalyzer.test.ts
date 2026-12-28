@@ -89,6 +89,34 @@ describe('analyzeStructure', () => {
     expect(result.markedText).toBe(rawText);
   });
 
+  it('finds standalone article-led and long title lines without promoting captions or promos', () => {
+    const rawText = [
+      'Chapter Opener',
+      '',
+      'The Mainz Workshop',
+      'Workshops soon appeared along trade corridors.',
+      '',
+      'The Vaccine Myth, Skill Regression, and Differential Diagnostics',
+      '',
+      'Shared Diagnostic Frameworks and Criteria for ASD and ADHD',
+      '',
+      'TABLE 7.1: Comparative Receptor Profiles in Synaptic Plasticity',
+      '',
+      'Recommended · Flashcards',
+      '',
+      'The patient developed a fever after the procedure.'
+    ].join('\n');
+
+    const result = analyzeStructure({ rawText });
+    const labels = result.detections.map((d) => d.text);
+    expect(labels).toEqual([
+      'The Mainz Workshop',
+      'The Vaccine Myth, Skill Regression, and Differential Diagnostics',
+      'Shared Diagnostic Frameworks and Criteria for ASD and ADHD'
+    ]);
+    expect(stripAddedMarkers(result.markedText)).toBe(rawText);
+  });
+
   it('applies rich-paste hints without changing plain text in the editor', () => {
     const rawText = 'Growth Assessment\n\nKey concept line\nBody follows.';
     const result = analyzeStructure({

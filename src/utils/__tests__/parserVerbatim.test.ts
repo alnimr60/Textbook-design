@@ -98,6 +98,30 @@ describe('parseTextbookChapter (verbatim)', () => {
     expect(mcq?.correctAnswer).toBe('B');
   });
 
+  it('recognises mixed-case special labels followed by an em dash', () => {
+    const rawText = [
+      'Lead — A short opening summary that sets the context.',
+      'Formula — Taylor Rule — i_t = r + pi',
+      'Stat: 42% — Benchmark share of total volume',
+      'Step 01 — Policy Rate Adjustment — Target the overnight rate.',
+      'Pullquote — "A memorable line about steady stewardship." — Author Name'
+    ].join('\n');
+    const result = parseTextbookChapter(rawText);
+    expect(result.blocks.map((b) => b.type)).toEqual([
+      'lead-paragraph',
+      'formula-card',
+      'stat-callout',
+      'step-milestone',
+      'pullquote'
+    ]);
+    expect(result.blocks[2].statValue).toBe('42%');
+    expect(result.blocks[3].stepNumber).toBe('01');
+    expect(result.blocks[4].author).toBe('Author Name');
+    const joined = result.blocks.map((b) => b.rawText).join(' ');
+    expect(joined).toContain('A short opening summary that sets the context.');
+    expect(joined).toContain('Target the overnight rate.');
+  });
+
   it('attaches stable content-derived override keys', () => {
     const result = parseTextbookChapter('Growth Assessment\n\nPlain paragraph.');
     expect(result.blocks.length).toBeGreaterThan(0);

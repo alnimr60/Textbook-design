@@ -162,8 +162,11 @@ function detectHeading(
   if (text.length < 2 || text.length > 84) return null;
   if (hasSentencePunctuation(text)) return null;
   if (/https?:\/\//i.test(text)) return null;
+  // Table captions and "Recommended · ..." study-promo lines are not headings.
+  if (/^(?:TABLE|TABULAR)\b/i.test(text)) return null;
+  if (/^(?:recommended|suggested|related|try|explore|download)\s*[·•|]\s*\S/i.test(text)) return null;
   const words = text.split(/\s+/).filter(Boolean);
-  if (words.length > 9) return null;
+  if (words.length > 10) return null;
 
   // 1. Multi-level numbering: 1.2 Pathophysiology, 1.2.3 Details
   const multi = trimmed.match(/^(\d+(?:\.\d+){1,3})\.?\s+(.+)$/);
@@ -216,12 +219,15 @@ function detectHeading(
   const previousBlank = index === 0 || !lines[index - 1].trim();
   if (!previousBlank) return null;
   const firstWord = words[0].replace(/^[^A-Za-z0-9]+/, '').toLowerCase();
-  if (SENTENCE_STARTERS.has(firstWord)) return null;
+  const articleTitleStarters = new Set(['the', 'a', 'an', 'note']);
+  if (SENTENCE_STARTERS.has(firstWord) && !articleTitleStarters.has(firstWord)) return null;
   if (!/^[A-Z0-9"“'([]/.test(text)) return null;
 
-  if (isTitleLike(text) && words.length <= 8) {
+  if (isTitleLike(text) && words.length <= 10) {
     return { level: 'heading-2', confidence: 'medium', reason: 'heading-standalone' };
   }
+  // Block sentence openers such as "The patient..." even with an article allowed above.
+  if (articleTitleStarters.has(firstWord)) return null;
 
   // Sentence-case heading only when clearly isolated by blank lines on both sides
   const nextIdx = nextNonEmptyIndex(lines, index + 1);
