@@ -1,6 +1,7 @@
 import { ParsedBlock, TextbookConfig, NestedListItem, FlowChartNode } from '../types';
 import { getPageDimensionsPx } from './pageSizes';
 import { resolvePageMarginsPx } from './styleTokens';
+import { resolveLayoutSettings } from './layoutRules';
 
 export interface PageData {
   pageNumber: number;
@@ -668,9 +669,12 @@ export function paginateBlocks(
 
   const page1UsableHeight = Math.max(240, trueInnerHeight - page1HeaderHeight);
 
-  // Target 85% full with clean ~15% bottom breathing margin (1.66 total across two-column sheets)
-  const singleColumnFillRatio = 0.85;
-  const twoColumnFillRatio = 1.66;
+  // Page fill comes from the user's Page tab setting (default 85%), so the
+  // bottom breathing space is under the user's control.
+  const layoutSettings = resolveLayoutSettings(config);
+  const fillRatio = Math.min(1, Math.max(0.6, layoutSettings.pageFillPercent / 100));
+  const singleColumnFillRatio = fillRatio;
+  const twoColumnFillRatio = 1.66 * (fillRatio / 0.85);
   const page1Capacity = isTwoColumn
     ? page1UsableHeight * twoColumnFillRatio
     : page1UsableHeight * singleColumnFillRatio;
@@ -708,6 +712,7 @@ export function paginateBlocks(
       ? getMinFollowUpHeight(blockQueue, capacity, isTwoColumn, config.fontSize, measuredMetrics)
       : 0;
     const isOrphanHeading =
+      layoutSettings.keepHeadingsWithNext &&
       isHeading &&
       currentPageBlocks.length > 0 &&
       currentUsedHeight + blockHeight + minFollowUpHeight > capacity;
@@ -716,7 +721,7 @@ export function paginateBlocks(
 
     if (currentPageBlocks.length > 0 && (wouldExceed || isOrphanHeading)) {
       // 0. Try splitting hierarchy trees cleanly across branches if tree exceeds remaining capacity
-      if (!isOrphanHeading && block.type === 'hierarchy-tree' && remainingCapacity >= 90) {
+      if (!isOrphanHeading && layoutSettings.splitTrees && block.type === 'hierarchy-tree' && remainingCapacity >= 90) {
         const splitTree = trySplitHierarchyTree(block, remainingCapacity, isTwoColumn, config.fontSize);
         if (splitTree) {
           currentPageBlocks.push(splitTree.part1);
@@ -736,7 +741,7 @@ export function paginateBlocks(
       }
 
       // 1. Try splitting lists strictly in sequence if list exceeds remaining capacity
-      if (!isOrphanHeading && (block.type === 'list-unordered' || block.type === 'list-ordered') && remainingCapacity >= 36) {
+      if (!isOrphanHeading && layoutSettings.splitLists && (block.type === 'list-unordered' || block.type === 'list-ordered') && remainingCapacity >= 36) {
         const splitList = trySplitList(block, remainingCapacity, isTwoColumn, config.fontSize, measuredMetrics);
         if (splitList) {
           currentPageBlocks.push(splitList.part1);
@@ -756,7 +761,7 @@ export function paginateBlocks(
       }
 
       // 2. Try splitting paragraphs strictly in sequence if paragraph exceeds remaining capacity
-      if (!isOrphanHeading && (block.type === 'paragraph' || block.type === 'lead-paragraph') && remainingCapacity >= 32) {
+      if (!isOrphanHeading && layoutSettings.splitParagraphs && (block.type === 'paragraph' || block.type === 'lead-paragraph') && remainingCapacity >= 32) {
         const split = trySplitParagraph(block, remainingCapacity, isTwoColumn, config.fontSize, measuredMetrics);
         if (split) {
           currentPageBlocks.push(split.part1);
@@ -787,7 +792,7 @@ export function paginateBlocks(
       isFirst = false;
 
       blockQueue.unshift(block);
-    } else if (currentPageBlocks.length === 0 && wouldExceed && block.type === 'hierarchy-tree') {
+    } else if (currentPageBlocks.length === 0 && wouldExceed && layoutSettings.splitTrees && block.type === 'hierarchy-tree') {
       const splitTree = trySplitHierarchyTree(block, capacity, isTwoColumn, config.fontSize);
       if (splitTree) {
         currentPageBlocks.push(splitTree.part1);

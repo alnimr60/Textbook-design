@@ -354,6 +354,19 @@ export interface SavedStylePreset {
   >;
 }
 
+export interface LayoutSettings {
+  /** How much of the free page height gets text, in percent (60-100). */
+  pageFillPercent: number;
+  /** Keep a heading on the same page as the start of the block that follows it. */
+  keepHeadingsWithNext: boolean;
+  /** Let one long paragraph continue on the next page. */
+  splitParagraphs: boolean;
+  /** Let a long list continue on the next page. */
+  splitLists: boolean;
+  /** Let a large hierarchy tree continue on the next page. */
+  splitTrees: boolean;
+}
+
 export interface TextbookConfig {
   theme: TextbookTheme;
   pageFormat: PageFormat;
@@ -374,6 +387,8 @@ export interface TextbookConfig {
   styleOverrides?: StyleOverrides;
   /** Callout box behaviour and per-box settings. */
   boxes?: BoxSettings;
+  /** Page-break and page-fill rules. */
+  layout?: LayoutSettings;
 }
 
 export interface ThemeDefinition {

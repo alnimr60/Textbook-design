@@ -1,83 +1,344 @@
-import { TextbookConfig } from '../types';
-import { createDefaultConfig } from './chapterStorage';
+import { StyleOverrides, TextbookConfig } from '../types';
+import { FONT_PAIRS, PAPER_TONES, THEMES } from './themeData';
+import { DEFAULT_LAYOUT_SETTINGS, resolveLayoutSettings } from './layoutRules';
 
 export const QUICK_SETS_STORAGE_KEY = 'pixelhint:quick-sets:v1';
+/** Fired on window after every save so open panels can reload the list. */
+export const QUICK_SETS_EVENT = 'pixelhint:quick-sets';
 
-/** A named set of design options the user picked (only fields that differ from the defaults). */
+/**
+ * What part of the design a set controls.
+ * 'all' is a full look (applied as a replace). Every other scope is a part
+ * (applied as a merge: only that part changes on the page).
+ */
+export type QuickSetScope =
+  | 'all'
+  | 'theme'
+  | 'page'
+  | 'text'
+  | 'heading1'
+  | 'heading2'
+  | 'heading3'
+  | 'boxes';
+
+export const QUICK_SET_SCOPES: QuickSetScope[] = [
+  'all',
+  'theme',
+  'page',
+  'text',
+  'heading1',
+  'heading2',
+  'heading3',
+  'boxes'
+];
+
+export const QUICK_SET_SCOPE_LABELS: Record<QuickSetScope, string> = {
+  all: 'Whole look',
+  theme: 'Theme & colours',
+  page: 'Page & layout',
+  text: 'Body text',
+  heading1: 'Heading 1',
+  heading2: 'Heading 2',
+  heading3: 'Heading 3',
+  boxes: 'Boxes'
+};
+
+/** A saved look (scope 'all') or a saved part of the design (other scopes). */
 export interface QuickSet {
   id: string;
   name: string;
   savedAt: number;
-  options: Partial<TextbookConfig>;
+  scope: QuickSetScope;
+  /** Whole config for scope 'all'; the saved part only for the other scopes. */
+  config: Partial<TextbookConfig>;
 }
 
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  try {
-    return JSON.stringify(a) === JSON.stringify(b);
-  } catch {
-    return false;
-  }
+export interface QuickSetState {
+  sets: QuickSet[];
+  /** Id of the set applied last, or null for the Default look. */
+  activeId: string | null;
 }
 
-/** Keeps only the options that differ from the starting defaults. */
-export function pickChangedOptions(
-  config: TextbookConfig,
-  base: TextbookConfig = createDefaultConfig()
-): Partial<TextbookConfig> {
-  const picked: Record<string, unknown> = {};
-  (Object.keys(config) as Array<keyof TextbookConfig>).forEach((key) => {
-    const value = config[key];
-    if (value === undefined) return;
-    if (!sameValue(value, base[key])) {
-      picked[key] = value;
-    }
-  });
-  return picked as Partial<TextbookConfig>;
-}
+const EMPTY_STATE: QuickSetState = { sets: [], activeId: null };
 
-/** Smart apply: change only the saved options; everything else stays as it is now. */
-export function applyQuickSet(config: TextbookConfig, set: QuickSet): TextbookConfig {
-  return { ...config, ...set.options };
-}
+const FONT_SIZE_LABELS: Record<TextbookConfig['fontSize'], string> = {
+  sm: 'Small text',
+  base: 'Base text',
+  lg: 'Large text'
+};
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-export function sanitizeQuickSets(input: unknown): QuickSet[] {
-  if (!Array.isArray(input)) return [];
+function cloneValue<T>(value: T): T {
+  if (value === undefined) return value;
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
+/** Key-order independent JSON so two equal configs always compare equal. */
+function stableStringify(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(stableStringify).join(',')}]`;
+  if (isRecord(value)) {
+    const entries = Object.keys(value)
+      .filter((key) => value[key] !== undefined)
+      .sort()
+      .map((key) => `${JSON.stringify(key)}:${stableStringify(value[key])}`);
+    return `{${entries.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** True when two designs (or two parts of a design) are the same. */
+export function isSameLook(a: unknown, b: unknown): boolean {
+  return stableStringify(a) === stableStringify(b);
+}
+
+function pickDefined<T extends object>(obj: T | undefined): Partial<T> {
+  const out: Partial<T> = {};
+  if (!obj) return out;
+  for (const key of Object.keys(obj) as Array<keyof T>) {
+    if (obj[key] !== undefined) out[key] = cloneValue(obj[key]);
+  }
+  return out;
+}
+
+/** Takes the part of the config that a scope controls. */
+export function sliceConfig(config: TextbookConfig, scope: QuickSetScope): Partial<TextbookConfig> {
+  const so: StyleOverrides = config.styleOverrides || {};
+  switch (scope) {
+    case 'text': {
+      const body = pickDefined<StyleOverrides>({
+        bodyFont: so.bodyFont,
+        bodyFontSize: so.bodyFontSize,
+        bodyLineHeight: so.bodyLineHeight,
+        bodyTextColor: so.bodyTextColor
+      });
+      const patch: Partial<TextbookConfig> = {
+        fontFamily: config.fontFamily,
+        fontSize: config.fontSize,
+        textAlignment: config.textAlignment,
+        enableDropCap: config.enableDropCap
+      };
+      if (Object.keys(body).length > 0) patch.styleOverrides = body;
+      return patch;
+    }
+    case 'heading1':
+    case 'heading2':
+    case 'heading3': {
+      const heading = so[scope];
+      if (!heading) return {};
+      const styleOverrides: StyleOverrides = {};
+      styleOverrides[scope] = cloneValue(heading);
+      return { styleOverrides };
+    }
+    case 'boxes': {
+      const patch: Partial<TextbookConfig> = { boxes: cloneValue(config.boxes || {}) };
+      if (so.callouts && Object.keys(so.callouts).length > 0) {
+        patch.styleOverrides = { callouts: cloneValue(so.callouts) };
+      }
+      return patch;
+    }
+    case 'page': {
+      const patch: Partial<TextbookConfig> = {
+        pageFormat: config.pageFormat,
+        pageOrientation: config.pageOrientation || 'portrait',
+        columnLayout: config.columnLayout,
+        layout: cloneValue(resolveLayoutSettings(config))
+      };
+      if (so.pageMargin && Object.keys(so.pageMargin).length > 0) {
+        patch.styleOverrides = { pageMargin: cloneValue(so.pageMargin) };
+      }
+      return patch;
+    }
+    case 'theme': {
+      const patch: Partial<TextbookConfig> = {
+        theme: config.theme,
+        paperTone: config.paperTone || 'warm-ivory',
+        tableStyle: config.tableStyle || 'booktabs',
+        citationStyle: config.citationStyle || 'superscript'
+      };
+      if (config.accentColor !== undefined) patch.accentColor = config.accentColor;
+      const cols = pickDefined(so.colors);
+      if (Object.keys(cols).length > 0) patch.styleOverrides = { colors: cols };
+      return patch;
+    }
+    default:
+      return cloneValue(config);
+  }
+}
+
+/** Merges objects deeply; arrays and plain values are replaced. */
+function deepMerge(base: unknown, patch: unknown): unknown {
+  if (!isRecord(patch)) return cloneValue(patch);
+  const out: Record<string, unknown> = isRecord(base) ? { ...base } : {};
+  for (const key of Object.keys(patch)) {
+    const patchValue = patch[key];
+    if (patchValue === undefined) continue;
+    const baseValue = out[key];
+    out[key] = isRecord(patchValue) && isRecord(baseValue)
+      ? deepMerge(baseValue, patchValue)
+      : cloneValue(patchValue);
+  }
+  return out;
+}
+
+/**
+ * Whole look: replace the config with the saved one.
+ * Part: change only the saved part; everything else stays as it is now.
+ */
+export function applyQuickSet(current: TextbookConfig, set: QuickSet): TextbookConfig {
+  if (set.scope === 'all') return cloneValue(set.config) as TextbookConfig;
+  return deepMerge(current, set.config) as TextbookConfig;
+}
+
+/** True when the current design matches the part this set controls. */
+export function doesSetMatchLook(config: TextbookConfig, set: QuickSet): boolean {
+  return isSameLook(sliceConfig(config, set.scope), set.config);
+}
+
+/** Short line that tells the user what a set contains. */
+export function summarizeQuickSet(set: QuickSet): string {
+  const c = set.config;
+  switch (set.scope) {
+    case 'text': {
+      const font =
+        FONT_PAIRS.find((f) => f.id === c.fontFamily)?.name.split(' & ')[0] || c.fontFamily || 'Body text';
+      return `${font} · ${FONT_SIZE_LABELS[c.fontSize || 'base']}`;
+    }
+    case 'heading1':
+    case 'heading2':
+    case 'heading3': {
+      const heading = c.styleOverrides?.[set.scope];
+      const count = heading
+        ? Object.keys(heading).filter((key) => (heading as Record<string, unknown>)[key] !== undefined).length
+        : 0;
+      return `${QUICK_SET_SCOPE_LABELS[set.scope]} style${count > 0 ? ` · ${count} setting${count === 1 ? '' : 's'}` : ''}`;
+    }
+    case 'boxes': {
+      const count = Object.keys(c.boxes || {}).length;
+      return count > 0 ? `${count} box setting${count === 1 ? '' : 's'}` : 'Box colours and settings';
+    }
+    case 'page': {
+      const layout = { ...DEFAULT_LAYOUT_SETTINGS, ...(c.layout || {}) };
+      const parts = [
+        c.pageFormat || 'A4',
+        c.pageOrientation === 'landscape' ? 'Landscape' : 'Portrait',
+        `${layout.pageFillPercent}% fill`
+      ];
+      if (c.columnLayout === 'two-column') parts.push('Two columns');
+      if (c.columnLayout === 'margin-layout') parts.push('Margin notes');
+      return parts.join(' · ');
+    }
+    case 'theme': {
+      const tone = PAPER_TONES.find((p) => p.id === c.paperTone)?.name || c.paperTone;
+      const themeName = THEMES[c.theme || 'oxford-classic']?.name || c.theme;
+      return `${themeName}${tone ? ` · ${tone}` : ''}`;
+    }
+    default: {
+      const full = c as TextbookConfig;
+      const parts = [
+        THEMES[full.theme]?.name || full.theme,
+        full.pageFormat,
+        FONT_SIZE_LABELS[full.fontSize] || full.fontSize
+      ];
+      if (full.pageOrientation === 'landscape') parts.push('Landscape');
+      if (full.columnLayout === 'two-column') parts.push('Two columns');
+      if (full.columnLayout === 'margin-layout') parts.push('Margin notes');
+      return parts.join(' · ');
+    }
+  }
+}
+
+export function nextQuickSetName(sets: QuickSet[], scope: QuickSetScope): string {
+  const taken = new Set(sets.map((set) => set.name.trim().toLowerCase()));
+  const base = scope === 'all' ? `Look ${sets.length + 1}` : QUICK_SET_SCOPE_LABELS[scope];
+  if (!taken.has(base.toLowerCase())) return base;
+  let n = 2;
+  while (taken.has(`${base} ${n}`.toLowerCase())) n += 1;
+  return `${base} ${n}`;
+}
+
+/** Saves the whole look (scope 'all') or only one part of it, with an automatic name. */
+export function createQuickSet(
+  config: TextbookConfig,
+  sets: QuickSet[],
+  scope: QuickSetScope = 'all',
+  now: number = Date.now()
+): QuickSet {
+  return {
+    id: `quick-set-${now}`,
+    name: nextQuickSetName(sets, scope),
+    savedAt: now,
+    scope,
+    config: sliceConfig(config, scope)
+  };
+}
+
+function isFullConfig(input: Record<string, unknown>): boolean {
+  return (
+    typeof input.theme === 'string' &&
+    typeof input.pageFormat === 'string' &&
+    typeof input.fontFamily === 'string' &&
+    typeof input.columnLayout === 'string' &&
+    typeof input.fontSize === 'string'
+  );
+}
+
+export function sanitizeQuickSetState(input: unknown): QuickSetState {
+  if (!isRecord(input) || !Array.isArray(input.sets)) return EMPTY_STATE;
   const sets: QuickSet[] = [];
-  for (const item of input) {
+  for (const item of input.sets) {
     if (!isRecord(item)) continue;
     if (typeof item.id !== 'string' || typeof item.name !== 'string') continue;
-    const options = isRecord(item.options) ? (item.options as Partial<TextbookConfig>) : {};
+    if (!isRecord(item.config)) continue;
+    const scope: QuickSetScope =
+      typeof item.scope === 'string' && (QUICK_SET_SCOPES as string[]).includes(item.scope)
+        ? (item.scope as QuickSetScope)
+        : 'all';
+    // A whole look needs a full config; a part may be a small slice.
+    if (scope === 'all' && !isFullConfig(item.config)) continue;
     sets.push({
       id: item.id,
-      name: item.name.trim() || 'My set',
+      name: item.name.trim() || QUICK_SET_SCOPE_LABELS[scope],
       savedAt: typeof item.savedAt === 'number' ? item.savedAt : Date.now(),
-      options
+      scope,
+      config: item.config as Partial<TextbookConfig>
     });
   }
-  return sets;
+  const activeId =
+    typeof input.activeId === 'string' && sets.some((set) => set.id === input.activeId)
+      ? input.activeId
+      : null;
+  return { sets, activeId };
 }
 
-export function loadQuickSets(): QuickSet[] {
-  if (typeof window === 'undefined') return [];
+export function loadQuickSetState(): QuickSetState {
+  if (typeof window === 'undefined') return EMPTY_STATE;
   try {
     const raw = window.localStorage.getItem(QUICK_SETS_STORAGE_KEY);
-    if (!raw) return [];
-    return sanitizeQuickSets(JSON.parse(raw));
+    if (!raw) return EMPTY_STATE;
+    return sanitizeQuickSetState(JSON.parse(raw));
   } catch {
-    return [];
+    return EMPTY_STATE;
   }
 }
 
-export function saveQuickSets(sets: QuickSet[]): void {
+export function saveQuickSetState(state: QuickSetState): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(QUICK_SETS_STORAGE_KEY, JSON.stringify(sets));
+    window.localStorage.setItem(
+      QUICK_SETS_STORAGE_KEY,
+      JSON.stringify({ version: 1, activeId: state.activeId, sets: state.sets })
+    );
+    window.dispatchEvent(new Event(QUICK_SETS_EVENT));
   } catch {
     // Storage may be unavailable (private mode); sets still work this session.
   }
+}
+
+/** Changes only the active pointer, e.g. after applying a set from the right-click menu. */
+export function markActiveQuickSet(activeId: string | null): void {
+  const state = loadQuickSetState();
+  saveQuickSetState({ sets: state.sets, activeId });
 }

@@ -9,6 +9,7 @@ import {
   TextbookConfig
 } from '../types';
 import { FONT_PAIRS, PAGE_SPECS, PAPER_TONES, TABLE_STYLES, THEMES } from './themeData';
+import { DEFAULT_LAYOUT_SETTINGS, sanitizeLayoutSettings } from './layoutRules';
 
 /** Everything that belongs to the working document and takes part in undo/redo. */
 export interface ChapterDocState {
@@ -48,7 +49,8 @@ export function createDefaultConfig(): TextbookConfig {
     enableSectionNumbers: true,
     textAlignment: 'justify',
     showDecorators: true,
-    boxes: {}
+    boxes: {},
+    layout: { ...DEFAULT_LAYOUT_SETTINGS }
   };
 }
 
@@ -162,7 +164,8 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
       'superscript'
     ) as TextbookConfig['citationStyle'],
     styleOverrides,
-    boxes
+    boxes,
+    layout: sanitizeLayoutSettings(input.layout)
   };
 }
 

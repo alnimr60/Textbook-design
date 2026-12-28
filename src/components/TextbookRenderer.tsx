@@ -17,6 +17,7 @@ import {
   Pencil,
   ChevronRight,
   Palette,
+  Bookmark,
   Table as TableIcon,
   ArrowRight,
   GitBranch
@@ -42,6 +43,7 @@ import {
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
 import { getPageDimensionsPx } from '../utils/pageSizes';
+import { loadQuickSetState, summarizeQuickSet, type QuickSet } from '../utils/quickSets';
 import { BlockInlineEditor } from './BlockInlineEditor';
 import { EditableText } from './EditableText';
 
@@ -63,6 +65,8 @@ export interface RendererEditingHooks {
   onEndEditMeta: () => void;
   /** Opens the Design panel at the tab for this block (Style action). */
   onOpenStyle?: (id: string) => void;
+  /** Smart apply a saved quick set (undoable). */
+  onApplyQuickSet?: (set: QuickSet) => void;
 }
 
 export interface BoxMenuOption {
@@ -117,8 +121,11 @@ const BlockContextMenu: React.FC<{
   onStyle: () => void;
   /** Style is a phone-only shortcut for now (desktop panel is always visible). */
   showStyle: boolean;
+  quickSets: QuickSet[];
+  activeQuickSetId: string | null;
+  onApplyQuickSet: (set: QuickSet) => void;
   onClose: () => void;
-}> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showStyle, onClose }) => {
+}> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showStyle, quickSets, activeQuickSetId, onApplyQuickSet, onClose }) => {
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -142,7 +149,7 @@ const BlockContextMenu: React.FC<{
   }, [onClose]);
 
   const menuWidth = 184;
-  const menuHeight = 172;
+  const menuHeight = 172 + (quickSets.length > 0 ? 30 + quickSets.length * 32 : 0);
   const left = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8));
   const openSubmenuLeft = left + menuWidth + 220 > window.innerWidth;
@@ -242,6 +249,37 @@ const BlockContextMenu: React.FC<{
           </div>
         )}
       </div>
+
+      {quickSets.length > 0 && (
+        <>
+          <div className="my-1 border-t border-neutral-100" />
+          <div className="px-3 pt-1 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+            My quick sets
+          </div>
+          {quickSets.map((set) => {
+            const active = set.id === activeQuickSetId;
+            return (
+              <button
+                key={set.id}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                data-quick-set-menu={set.name}
+                title={`${summarizeQuickSet(set)} · Apply the whole look`}
+                className={`${itemClass} ${active ? 'bg-sky-50 font-bold text-neutral-950' : ''}`}
+                onClick={() => {
+                  onApplyQuickSet(set);
+                  onClose();
+                }}
+              >
+                <Bookmark className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+                <span className="truncate flex-1">{set.name}</span>
+                {active && <Check className="w-3.5 h-3.5 text-sky-700 shrink-0" />}
+              </button>
+            );
+          })}
+        </>
+      )}
 
       {showStyle && (
         <>
@@ -706,6 +744,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const [contextMenu, setContextMenu] = useState<{ blockId: string; x: number; y: number } | null>(null);
   // Read the viewport directly so the menu matches the current layout even after a resize.
   const isDesktopViewport = window.matchMedia('(min-width: 1024px)').matches;
+  // Loaded per render so a set saved in the Design panel is listed at once.
+  const menuQuickSetState = loadQuickSetState();
 
   // The right-click menu belongs to the preview only; closing the editor or changing docs closes it.
   useEffect(() => {
@@ -1307,6 +1347,9 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           onChangeType={handleMenuChangeType}
           onStyle={handleMenuStyle}
           showStyle={!isDesktopViewport}
+          quickSets={menuQuickSetState.sets}
+          activeQuickSetId={menuQuickSetState.activeId}
+          onApplyQuickSet={(set) => editing?.onApplyQuickSet?.(set)}
           onClose={closeContextMenu}
         />
       )}

@@ -28,6 +28,7 @@ import {
   TableStyle,
   FontPairId,
   StyleOverrides,
+  LayoutSettings,
   StyleColors,
   HeadingStyleOverride,
   SavedStylePreset,
@@ -58,12 +59,23 @@ import {
   resolveCalloutConfig
 } from '../utils/calloutRules';
 import {
+  QUICK_SETS_EVENT,
+  QUICK_SET_SCOPES,
+  QUICK_SET_SCOPE_LABELS,
   applyQuickSet,
-  loadQuickSets,
-  pickChangedOptions,
-  saveQuickSets,
-  type QuickSet
+  createQuickSet,
+  doesSetMatchLook,
+  isSameLook,
+  loadQuickSetState,
+  saveQuickSetState,
+  sliceConfig,
+  summarizeQuickSet,
+  type QuickSet,
+  type QuickSetScope,
+  type QuickSetState
 } from '../utils/quickSets';
+import { createDefaultConfig } from '../utils/chapterStorage';
+import { resolveLayoutSettings } from '../utils/layoutRules';
 
 export type DesignTab = 'theme' | 'page' | 'text' | 'headings' | 'boxes' | 'header';
 
@@ -709,9 +721,9 @@ const AddCustomBoxForm: React.FC<{
 };
 
 interface TypePickerOption {
-  id: BlockTypeChoice;
+  id: string;
   label: string;
-  group: 'Text' | 'Boxes' | 'Custom boxes';
+  group: 'Text' | 'Boxes' | 'Custom boxes' | 'My quick sets';
   description: string;
 }
 
@@ -723,13 +735,16 @@ const TEXT_PICKER_OPTIONS: TypePickerOption[] = [
   { id: 'quote', label: 'Quote', group: 'Text', description: 'Indented quotation' }
 ];
 
-const TYPE_PICKER_GROUPS: TypePickerOption['group'][] = ['Text', 'Boxes', 'Custom boxes'];
+const TYPE_PICKER_GROUPS: TypePickerOption['group'][] = ['Text', 'Boxes', 'Custom boxes', 'My quick sets'];
 
 const TypePicker: React.FC<{
   value: string;
   boxMenu: Array<{ id: string; label: string; group: string; description: string }>;
+  quickSets: QuickSet[];
+  activeQuickSetId: string | null;
   onSelect: (choice: BlockTypeChoice) => void;
-}> = ({ value, boxMenu, onSelect }) => {
+  onApplyQuickSet: (set: QuickSet) => void;
+}> = ({ value, boxMenu, quickSets, activeQuickSetId, onSelect, onApplyQuickSet }) => {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const rootRef = useRef<HTMLDivElement>(null);
@@ -757,10 +772,16 @@ const TypePicker: React.FC<{
   const options: TypePickerOption[] = [
     ...TEXT_PICKER_OPTIONS,
     ...boxMenu.map((opt) => ({
-      id: opt.id as BlockTypeChoice,
+      id: opt.id,
       label: opt.label,
       group: (opt.group === 'Custom boxes' ? 'Custom boxes' : 'Boxes') as TypePickerOption['group'],
       description: opt.description
+    })),
+    ...quickSets.map((set) => ({
+      id: `quick:${set.id}`,
+      label: set.name,
+      group: 'My quick sets' as const,
+      description: summarizeQuickSet(set)
     }))
   ];
   const current = options.find((opt) => opt.id === value);
@@ -811,7 +832,10 @@ const TypePicker: React.FC<{
                     {group}
                   </div>
                   {groupItems.map((opt) => {
-                    const active = opt.id === value;
+                    const active =
+                      opt.group === 'My quick sets'
+                        ? opt.id === `quick:${activeQuickSetId}`
+                        : opt.id === value;
                     return (
                       <button
                         key={opt.id}
@@ -819,7 +843,12 @@ const TypePicker: React.FC<{
                         role="option"
                         aria-selected={active}
                         onClick={() => {
-                          onSelect(opt.id);
+                          if (opt.id.startsWith('quick:')) {
+                            const set = quickSets.find((s) => `quick:${s.id}` === opt.id);
+                            if (set) onApplyQuickSet(set);
+                          } else {
+                            onSelect(opt.id as BlockTypeChoice);
+                          }
                           setOpen(false);
                         }}
                         className={`w-full text-left px-3 py-1.5 flex items-start justify-between gap-2 hover:bg-neutral-50 cursor-pointer ${
@@ -909,16 +938,37 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
 }) => {
   const [presets, setPresets] = useState<SavedStylePreset[]>([]);
   const [presetName, setPresetName] = useState('');
-  const [quickSets, setQuickSets] = useState<QuickSet[]>([]);
-  const [savingQuickSet, setSavingQuickSet] = useState(false);
-  const [quickSetName, setQuickSetName] = useState('');
+  const [quickSetState, setQuickSetState] = useState<QuickSetState>({ sets: [], activeId: null });
   const [renamingQuickSetId, setRenamingQuickSetId] = useState<string | null>(null);
   const [renameQuickSetName, setRenameQuickSetName] = useState('');
+  const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const scopeMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setPresets(loadPresets());
-    setQuickSets(loadQuickSets());
+    setQuickSetState(loadQuickSetState());
+    const syncQuickSets = () => setQuickSetState(loadQuickSetState());
+    window.addEventListener(QUICK_SETS_EVENT, syncQuickSets);
+    return () => window.removeEventListener(QUICK_SETS_EVENT, syncQuickSets);
   }, []);
+
+  useEffect(() => {
+    if (!scopeMenuOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (scopeMenuRef.current && !scopeMenuRef.current.contains(event.target as Node)) {
+        setScopeMenuOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setScopeMenuOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [scopeMenuOpen]);
 
   const resolved = useMemo(() => resolveDocumentStyle(config), [config]);
 
@@ -948,6 +998,11 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
 
   const handleUpdate = (patch: Partial<TextbookConfig>) => {
     onChangeConfig({ ...config, ...patch });
+  };
+
+  const layoutSettings = resolveLayoutSettings(config);
+  const updateLayout = (patch: Partial<LayoutSettings>) => {
+    handleUpdate({ layout: { ...layoutSettings, ...patch } });
   };
 
   const updateOverrides = (patch: Partial<StyleOverrides>) => {
@@ -1111,37 +1166,63 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   };
 
   /* ------------------------------------------------------------------ */
-  /* My quick sets: only the options the user picked, saved locally.      */
+  /* My quick sets: snapshots of the whole design, saved locally.        */
   /* ------------------------------------------------------------------ */
 
-  const pickedOptions = pickChangedOptions(config);
-  const pickedCount = Object.keys(pickedOptions).length;
+  const { sets: quickSets, activeId: activeQuickSetId } = quickSetState;
+  const activeSet = activeQuickSetId
+    ? quickSets.find((set) => set.id === activeQuickSetId) || null
+    : null;
+  const activeIsEdited = activeSet ? !doesSetMatchLook(config, activeSet) : false;
+  const defaultIsActive = isSameLook(config, createDefaultConfig());
 
-  const persistQuickSets = (next: QuickSet[]) => {
-    setQuickSets(next);
-    saveQuickSets(next);
+  const persistQuickSets = (next: QuickSetState) => {
+    setQuickSetState(next);
+    saveQuickSetState(next);
   };
 
-  const handleSaveQuickSet = () => {
-    if (pickedCount === 0) return;
-    const name = quickSetName.trim() || `My set ${quickSets.length + 1}`;
-    const set: QuickSet = {
-      id: `quick-set-${Date.now()}`,
-      name,
-      savedAt: Date.now(),
-      options: pickedOptions
-    };
-    persistQuickSets([set, ...quickSets].slice(0, 20));
-    setQuickSetName('');
-    setSavingQuickSet(false);
+  const quickSetPillClass = (active: boolean) =>
+    `inline-flex items-center gap-1 max-w-[170px] px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+      active
+        ? 'bg-neutral-950 text-white border-neutral-950'
+        : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400 hover:text-neutral-950'
+    }`;
+
+  const handleSaveLook = (scope: QuickSetScope = 'all') => {
+    const set = createQuickSet(config, quickSets, scope);
+    persistQuickSets({ sets: [set, ...quickSets].slice(0, 20), activeId: set.id });
+    setRenamingQuickSetId(set.id);
+    setRenameQuickSetName(set.name);
+    setScopeMenuOpen(false);
   };
 
   const handleApplyQuickSet = (set: QuickSet) => {
     onChangeConfig(applyQuickSet(config, set));
+    persistQuickSets({ sets: quickSets, activeId: set.id });
+  };
+
+  const handleApplyDefault = () => {
+    onChangeConfig(createDefaultConfig());
+    persistQuickSets({ sets: quickSets, activeId: null });
+  };
+
+  const handleUpdateQuickSet = (set: QuickSet) => {
+    const updated: QuickSet = {
+      ...set,
+      savedAt: Date.now(),
+      config: sliceConfig(config, set.scope)
+    };
+    persistQuickSets({
+      sets: quickSets.map((s) => (s.id === set.id ? updated : s)),
+      activeId: set.id
+    });
   };
 
   const handleDeleteQuickSet = (id: string) => {
-    persistQuickSets(quickSets.filter((s) => s.id !== id));
+    persistQuickSets({
+      sets: quickSets.filter((s) => s.id !== id),
+      activeId: activeQuickSetId === id ? null : activeQuickSetId
+    });
     if (renamingQuickSetId === id) setRenamingQuickSetId(null);
   };
 
@@ -1153,7 +1234,10 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   const commitRenameQuickSet = (id: string) => {
     const name = renameQuickSetName.trim();
     if (name) {
-      persistQuickSets(quickSets.map((s) => (s.id === id ? { ...s, name } : s)));
+      persistQuickSets({
+        sets: quickSets.map((s) => (s.id === id ? { ...s, name } : s)),
+        activeId: activeQuickSetId
+      });
     }
     setRenamingQuickSetId(null);
     setRenameQuickSetName('');
@@ -1203,148 +1287,192 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
               My quick sets
             </span>
-            {!savingQuickSet && (
+            <div ref={scopeMenuRef} className="relative flex items-center">
               <button
                 type="button"
-                data-quick-set-save-open
-                onClick={() => {
-                  setQuickSetName('');
-                  setSavingQuickSet(true);
-                }}
-                disabled={pickedCount === 0}
-                title={
-                  pickedCount === 0
-                    ? 'Change some design options first. Only changed options are saved.'
-                    : `Save the ${pickedCount} changed option${pickedCount === 1 ? '' : 's'} as a named set`
-                }
-                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-full border border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                data-quick-set-save
+                onClick={() => handleSaveLook('all')}
+                title="Save the whole current look as a named set"
+                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-l-full border border-r-0 border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
-                <Bookmark className="w-3 h-3" /> Save my options
+                <Bookmark className="w-3 h-3" /> Save look
               </button>
-            )}
+              <button
+                type="button"
+                data-quick-set-save-part
+                aria-label="Save only one part"
+                aria-haspopup="menu"
+                aria-expanded={scopeMenuOpen}
+                title="Save only one part (for example Heading 1)"
+                onClick={() => setScopeMenuOpen((open) => !open)}
+                className="inline-flex items-center px-1 py-1 rounded-r-full border border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+              >
+                <ChevronDown className="w-3 h-3" />
+              </button>
+              {scopeMenuOpen && (
+                <div
+                  role="menu"
+                  aria-label="Save only one part"
+                  data-quick-set-scope-menu
+                  className="absolute right-0 top-full mt-1 z-50 w-48 rounded-xl border border-neutral-200 bg-white shadow-xl py-1"
+                >
+                  <div className="px-3 pt-1 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                    Save only…
+                  </div>
+                  {QUICK_SET_SCOPES.map((scope) => (
+                    <button
+                      key={scope}
+                      type="button"
+                      role="menuitem"
+                      data-quick-set-scope={scope}
+                      onClick={() => handleSaveLook(scope)}
+                      className="w-full text-left px-3 py-1.5 text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+                    >
+                      {QUICK_SET_SCOPE_LABELS[scope]}
+                    </button>
+                  ))}
+                  <p className="px-3 pt-1 pb-1 text-[9px] text-neutral-400 leading-snug">
+                    A part changes only its own settings when you apply it.
+                  </p>
+                </div>
+              )}
+            </div>
           </div>
 
-          {savingQuickSet && (
-            <div className="flex items-center gap-1.5">
-              <input
-                autoFocus
-                value={quickSetName}
-                onChange={(e) => setQuickSetName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') handleSaveQuickSet();
-                  if (e.key === 'Escape') setSavingQuickSet(false);
-                }}
-                placeholder="Name this set (e.g. Exam look)"
-                aria-label="Quick set name"
-                className="flex-1 min-w-0 text-xs px-2.5 py-1.5 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
-              />
-              <button
-                type="button"
-                data-quick-set-save-commit
-                onClick={handleSaveQuickSet}
-                className="px-2.5 py-1.5 rounded-lg bg-neutral-900 text-white text-[11px] font-semibold hover:bg-neutral-800 cursor-pointer"
-              >
-                Save
-              </button>
-              <button
-                type="button"
-                onClick={() => setSavingQuickSet(false)}
-                aria-label="Cancel saving quick set"
-                className="p-1.5 rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            </div>
+          <div className="flex flex-wrap gap-1.5">
+            <button
+              type="button"
+              data-quick-set-default
+              onClick={handleApplyDefault}
+              title="Go back to the starting design"
+              className={quickSetPillClass(defaultIsActive)}
+            >
+              Default
+              {defaultIsActive && <Check className="w-3 h-3 shrink-0" />}
+            </button>
+            {quickSets.map((set) => {
+              const active = set.id === activeQuickSetId;
+              const matches = active ? !activeIsEdited : doesSetMatchLook(config, set);
+              return (
+                <button
+                  key={set.id}
+                  type="button"
+                  data-quick-set-pill={set.name}
+                  onClick={() => handleApplyQuickSet(set)}
+                  title={`${summarizeQuickSet(set)} · Click to apply`}
+                  className={quickSetPillClass(active)}
+                >
+                  <span className="truncate">{set.name}</span>
+                  {matches && <Check className="w-3 h-3 shrink-0" />}
+                </button>
+              );
+            })}
+          </div>
+
+          {quickSets.length === 0 && (
+            <p className="text-[10px] text-neutral-500 leading-snug">
+              Click Save look to keep the whole current design. Apply it to any chapter in one click.
+            </p>
           )}
 
-          {quickSets.length === 0 && !savingQuickSet ? (
-            <p className="text-[10px] text-neutral-500 leading-snug">
-              Save only the options you changed. Apply them to any chapter in one click.
-            </p>
-          ) : (
-            <div className="space-y-1.5">
-              {quickSets.map((set) => {
-                const optionCount = Object.keys(set.options).length;
-                const renaming = renamingQuickSetId === set.id;
-                return (
-                  <div
-                    key={set.id}
-                    data-quick-set-row={set.name}
-                    className="flex items-center gap-1.5 p-2 rounded-xl border border-neutral-200 bg-white"
+          {activeSet && (
+            <div
+              className="rounded-xl border border-neutral-200 bg-white p-2"
+              data-quick-set-active={activeSet.name}
+            >
+              {renamingQuickSetId === activeSet.id ? (
+                <div className="flex items-center gap-1.5">
+                  <input
+                    autoFocus
+                    value={renameQuickSetName}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => setRenameQuickSetName(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') commitRenameQuickSet(activeSet.id);
+                      if (e.key === 'Escape') setRenamingQuickSetId(null);
+                    }}
+                    aria-label="Rename quick set"
+                    className="flex-1 min-w-0 text-xs px-2 py-1 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => commitRenameQuickSet(activeSet.id)}
+                    title="Save name"
+                    aria-label={`Save name for ${activeSet.name}`}
+                    className="p-1.5 text-neutral-600 hover:text-neutral-950 cursor-pointer"
                   >
-                    {renaming ? (
-                      <>
-                        <input
-                          autoFocus
-                          value={renameQuickSetName}
-                          onChange={(e) => setRenameQuickSetName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter') commitRenameQuickSet(set.id);
-                            if (e.key === 'Escape') setRenamingQuickSetId(null);
-                          }}
-                          aria-label="Rename quick set"
-                          className="flex-1 min-w-0 text-xs px-2 py-1 rounded-lg border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => commitRenameQuickSet(set.id)}
-                          title="Save name"
-                          aria-label={`Save name for ${set.name}`}
-                          className="p-1.5 text-neutral-600 hover:text-neutral-950 cursor-pointer"
-                        >
-                          <Check className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setRenamingQuickSetId(null)}
-                          title="Cancel rename"
-                          aria-label={`Cancel rename for ${set.name}`}
-                          className="p-1.5 text-neutral-400 hover:text-neutral-950 cursor-pointer"
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </>
-                    ) : (
-                      <>
-                        <div className="flex-1 min-w-0">
-                          <div className="text-xs font-semibold text-neutral-900 truncate">{set.name}</div>
-                          <div className="text-[10px] text-neutral-400">
-                            {optionCount} option{optionCount === 1 ? '' : 's'}
-                          </div>
-                        </div>
-                        <button
-                          type="button"
-                          data-quick-set-apply={set.name}
-                          onClick={() => handleApplyQuickSet(set)}
-                          className="px-2 py-1 rounded-lg bg-neutral-900 text-white text-[10px] font-semibold hover:bg-neutral-800 cursor-pointer"
-                        >
-                          Apply
-                        </button>
-                        <button
-                          type="button"
-                          data-quick-set-rename={set.name}
-                          onClick={() => startRenameQuickSet(set)}
-                          title="Rename set"
-                          aria-label={`Rename ${set.name}`}
-                          className="p-1.5 text-neutral-500 hover:text-neutral-950 cursor-pointer"
-                        >
-                          <Pencil className="w-3.5 h-3.5" />
-                        </button>
-                        <button
-                          type="button"
-                          data-quick-set-delete={set.name}
-                          onClick={() => handleDeleteQuickSet(set.id)}
-                          title="Delete set"
-                          aria-label={`Delete ${set.name}`}
-                          className="p-1.5 text-neutral-400 hover:text-rose-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </>
+                    <Check className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setRenamingQuickSetId(null)}
+                    title="Keep the old name"
+                    aria-label={`Cancel rename for ${activeSet.name}`}
+                    className="p-1.5 text-neutral-400 hover:text-neutral-950 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="text-xs font-semibold text-neutral-900 truncate">
+                      {activeSet.name}
+                      {activeSet.scope !== 'all' && (
+                        <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-sky-700">
+                          {QUICK_SET_SCOPE_LABELS[activeSet.scope]}
+                        </span>
+                      )}
+                      {activeIsEdited && (
+                        <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-amber-600">
+                          Edited
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[10px] text-neutral-500 truncate">
+                      {summarizeQuickSet(activeSet)}
+                    </div>
+                    {activeSet.scope !== 'all' && (
+                      <div className="text-[10px] text-neutral-400 truncate">
+                        Changes only {QUICK_SET_SCOPE_LABELS[activeSet.scope]}. Other settings stay.
+                      </div>
                     )}
                   </div>
-                );
-              })}
+                  <div className="flex items-center gap-1 shrink-0">
+                    {activeIsEdited && (
+                      <button
+                        type="button"
+                        data-quick-set-update={activeSet.name}
+                        onClick={() => handleUpdateQuickSet(activeSet)}
+                        title="Save the current design into this set"
+                        className="px-2 py-1 rounded-lg bg-neutral-900 text-white text-[10px] font-semibold hover:bg-neutral-800 cursor-pointer"
+                      >
+                        Update
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      data-quick-set-rename={activeSet.name}
+                      onClick={() => startRenameQuickSet(activeSet)}
+                      title="Rename set"
+                      aria-label={`Rename ${activeSet.name}`}
+                      className="p-1.5 text-neutral-500 hover:text-neutral-950 cursor-pointer"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      data-quick-set-delete={activeSet.name}
+                      onClick={() => handleDeleteQuickSet(activeSet.id)}
+                      title="Delete set"
+                      aria-label={`Delete ${activeSet.name}`}
+                      className="p-1.5 text-neutral-400 hover:text-rose-600 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -1372,7 +1500,10 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 <TypePicker
                   value={selectedTypeValue}
                   boxMenu={blockMenu}
+                  quickSets={quickSets}
+                  activeQuickSetId={activeQuickSetId}
                   onSelect={(choice) => onApplySelectedType?.(choice)}
+                  onApplyQuickSet={handleApplyQuickSet}
                 />
               </div>
             </div>
@@ -1703,6 +1834,59 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       </button>
                     );
                   })}
+                </div>
+              </Section>
+
+              <Section title="Page Breaks & Fit">
+                <div className="space-y-3">
+                  <div>
+                    <div className="flex items-center justify-between">
+                      <Label>Page fill</Label>
+                      <span className="text-xs font-bold text-neutral-900">{layoutSettings.pageFillPercent}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={60}
+                      max={100}
+                      step={1}
+                      value={layoutSettings.pageFillPercent}
+                      onChange={(e) => updateLayout({ pageFillPercent: Number(e.target.value) })}
+                      aria-label="Page fill percent"
+                      className="w-full accent-neutral-900 cursor-pointer"
+                    />
+                    <p className="text-[10px] text-neutral-400 mt-1">
+                      How much of the free page height gets text. Higher fills the page more. Lower leaves more blank space at the bottom.
+                    </p>
+                  </div>
+                  <div className="space-y-2">
+                    <ToggleRow
+                      label="Keep heading with next block"
+                      hint="Moves a heading down if the start of the next block does not fit."
+                      checked={layoutSettings.keepHeadingsWithNext}
+                      onChange={(v) => updateLayout({ keepHeadingsWithNext: v })}
+                    />
+                    <ToggleRow
+                      label="Split long paragraphs"
+                      hint="Lets one paragraph continue on the next page."
+                      checked={layoutSettings.splitParagraphs}
+                      onChange={(v) => updateLayout({ splitParagraphs: v })}
+                    />
+                    <ToggleRow
+                      label="Split long lists"
+                      hint="Lets a list continue on the next page."
+                      checked={layoutSettings.splitLists}
+                      onChange={(v) => updateLayout({ splitLists: v })}
+                    />
+                    <ToggleRow
+                      label="Split large hierarchy trees"
+                      hint="Lets a tree continue on the next page."
+                      checked={layoutSettings.splitTrees}
+                      onChange={(v) => updateLayout({ splitTrees: v })}
+                    />
+                  </div>
+                  <p className="text-[10px] text-neutral-400">
+                    Boxes, tables, questions and cards always stay on one page. If one does not fit, it moves to the next page.
+                  </p>
                 </div>
               </Section>
 

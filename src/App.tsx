@@ -13,6 +13,7 @@ import { analyzeStructure } from './utils/structureAnalyzer';
 import { applyBlockOverrides, applyBlockTypeChoice } from './utils/blockKeys';
 import { applyBlockEdits, mergeBlockEdit } from './utils/blockEdits';
 import { buildBoxMenu, resolveCalloutConfig } from './utils/calloutRules';
+import { applyQuickSet, markActiveQuickSet } from './utils/quickSets';
 import { resolveDocumentStyle } from './utils/styleTokens';
 import { convertDocxFileToRichText } from './utils/richTextImport';
 import { getPageDimensionsMm } from './utils/pageSizes';
@@ -427,6 +428,10 @@ export default function App() {
     },
     onCommitMeta: commitMeta,
     onEndEditMeta: () => setEditingMeta(null),
+    onApplyQuickSet: (set) => {
+      setConfig((prev) => applyQuickSet(prev, set));
+      markActiveQuickSet(set.id);
+    },
     onOpenStyle: (id) => {
       const block = blocksRef.current.find((b) => b.id === id);
       if (!block) return;
