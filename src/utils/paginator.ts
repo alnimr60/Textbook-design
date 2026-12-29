@@ -252,6 +252,16 @@ export function estimateBlockHeight(
       return Math.max(180, 115 + maxTreeH);
     }
 
+    case 'references': {
+      const items = block.items || [];
+      let total = block.title ? 44 : 10;
+      for (const item of items) {
+        const itemLines = Math.max(1, Math.ceil(item.length / Math.max(20, charsPerLine - 8)));
+        total += itemLines * (lineMultiplier + 1) + 4;
+      }
+      return total;
+    }
+
     case 'divider':
       return 32;
 
@@ -447,6 +457,82 @@ function trySplitList(
       rawText: part2Items.map((i) => i.text).join('\n')
     };
 
+    return { part1, part2 };
+  }
+
+  return null;
+}
+
+/**
+ * Splits a references list across page breaks. Every entry stays whole, and the
+ * heading stays only on the first part.
+ */
+function trySplitReferences(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics?: MeasuredLayoutMetrics
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  if (block.type !== 'references') return null;
+  const items = block.items || [];
+  if (items.length < 2) return null;
+
+  const sourceId = block.sourceId || block.id;
+  const offset = block.sourceItemOffset || 0;
+  const allMeasured = measuredMetrics?.listItemHeights?.[sourceId];
+  const measuredItems = allMeasured ? allMeasured.slice(offset) : undefined;
+
+  const getItemHeight = (idx: number): number => {
+    if (measuredItems && measuredItems[idx] !== undefined && measuredItems[idx] > 0) {
+      return measuredItems[idx];
+    }
+    const itemBlock: ParsedBlock = { ...block, title: '', items: [items[idx]], rawText: items[idx] };
+    return Math.max(18, estimateBlockHeight(itemBlock, isTwoColumn, fontSize) - 10);
+  };
+  const headerHeight = block.title
+    ? estimateBlockHeight({ ...block, items: [] }, isTwoColumn, fontSize)
+    : 10;
+
+  let accumulatedHeight = headerHeight;
+  let splitIndex = -1;
+  for (let i = 0; i < items.length; i++) {
+    const itemHeight = getItemHeight(i);
+    if (accumulatedHeight + itemHeight <= availableHeight) {
+      accumulatedHeight += itemHeight;
+      splitIndex = i + 1;
+    } else {
+      break;
+    }
+  }
+
+  if (splitIndex >= 1 && splitIndex < items.length) {
+    const part1Items = items.slice(0, splitIndex);
+    const part2Items = items.slice(splitIndex);
+
+    const part1: ParsedBlock = {
+      ...block,
+      id: `${block.id || 'refs'}-a`,
+      sourceId,
+      sourceItemOffset: offset,
+      measuredHeightOverride: measuredItems ? accumulatedHeight : undefined,
+      items: part1Items,
+      rawText: part1Items.join('\n')
+    };
+    const part2: ParsedBlock = {
+      ...block,
+      id: `${block.id || 'refs'}-b`,
+      sourceId,
+      sourceItemOffset: offset + splitIndex,
+      title: '',
+      items: part2Items,
+      rawText: part2Items.join('\n')
+    };
+    if (measuredItems) {
+      let part2Height = 10;
+      for (let i = splitIndex; i < items.length; i++) part2Height += getItemHeight(i);
+      part2.measuredHeightOverride = part2Height;
+    }
     return { part1, part2 };
   }
 
@@ -994,6 +1080,9 @@ function splitBlockOnce(
   measuredMetrics: MeasuredLayoutMetrics | undefined,
   layoutSettings: LayoutSettings
 ): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  if (block.type === 'references' && layoutSettings.splitLists && availableHeight >= 36) {
+    return trySplitReferences(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
   if (block.type === 'hierarchy-tree' && layoutSettings.splitTrees && availableHeight >= 90) {
     return trySplitHierarchyTree(block, availableHeight, isTwoColumn, fontSize);
   }
@@ -1091,6 +1180,9 @@ export function paginateBlocks(
     if (b.type === 'list-unordered' || b.type === 'list-ordered') {
       const items = b.nestedListItems || b.items;
       return items && items.length > 0;
+    }
+    if (b.type === 'references') {
+      return Boolean(b.items && b.items.length > 0);
     }
     return true;
   });

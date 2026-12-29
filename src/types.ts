@@ -65,6 +65,7 @@ export type BlockType =
   | 'divider'
   | 'code'
   | 'footnote'
+  | 'references'
   | 'image';
 
 export interface FlowChartNode {

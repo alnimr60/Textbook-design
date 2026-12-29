@@ -40,6 +40,7 @@ const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
   divider: 'Divider',
   code: 'Code block',
   footnote: 'Footnote',
+  references: 'References',
   image: 'Image'
 };
 

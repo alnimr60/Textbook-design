@@ -52,6 +52,7 @@ import {
 import { BlockInlineEditor } from './BlockInlineEditor';
 import { MathExpression } from './MathExpression';
 import { EditableText } from './EditableText';
+import { extractReferenceSection, splitReferenceLinks } from '../utils/references';
 
 export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
 
@@ -607,7 +608,11 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   // Separate quotes/epigraph at top from main body if present
   const firstBlock = blocks[0];
   const isTopEpigraph = firstBlock && firstBlock.type === 'quote';
-  const bodyBlocks = isTopEpigraph ? blocks.slice(1) : blocks;
+  // A references section becomes one `references` block so citations can link to its entries.
+  const bodyBlocks = useMemo(() => {
+    const rawBodyBlocks = isTopEpigraph ? blocks.slice(1) : blocks;
+    return extractReferenceSection(rawBodyBlocks).blocks;
+  }, [blocks, isTopEpigraph]);
 
   const fontSizeClass = 'tb-body-type';
 
@@ -1114,7 +1119,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         >
           {bodyBlocks.map((block, idx) => (
             <div key={block.id || idx} data-measure-block={block.id} className="flow-root">
-              {renderBlock(block, config, docStyle, idx)}
+              {renderBlock(block, config, docStyle, idx, false, false)}
             </div>
           ))}
         </div>
@@ -1518,47 +1523,61 @@ function renderRichText(
         return null;
       }
       const citeNum = citeMatch[1];
-      if (citationStyle === 'pill') {
-        return (
-          <span
+      // The first number of [2,3] or [1-3] is the link target in the references list.
+      const firstNumber = citeNum.match(/\d+/)?.[0];
+      const href = firstNumber ? `#ref-${firstNumber}` : null;
+      const withLink = (node: React.ReactNode, title: string) =>
+        href ? (
+          <a
             key={i}
+            href={href}
+            title={title}
+            className="no-underline cursor-pointer"
+            style={{ color: 'inherit' }}
+          >
+            {node}
+          </a>
+        ) : (
+          <React.Fragment key={i}>{node}</React.Fragment>
+        );
+      if (citationStyle === 'pill') {
+        return withLink(
+          <span
             className="inline-flex items-center px-1.5 py-0.5 mx-0.5 rounded text-[9px] font-mono font-bold uppercase tracking-wider select-none align-baseline border shadow-2xs"
             style={{
               backgroundColor: theme.badgeBg,
               color: theme.primaryColor,
               borderColor: `${theme.borderColor}80`
             }}
-            title={`Citation [${citeNum}]`}
           >
             {citeNum}
-          </span>
+          </span>,
+          `Citation [${citeNum}]`
         );
       }
       if (citationStyle === 'bracket') {
-        return (
+        return withLink(
           <span
-            key={i}
             className="font-mono text-[0.88em] font-semibold px-0.5 mx-0.5 select-none opacity-80"
             style={{ color: theme.primaryColor }}
-            title={`Citation [${citeNum}]`}
           >
             [{citeNum}]
-          </span>
+          </span>,
+          `Citation [${citeNum}]`
         );
       }
       // Default: Elegant Scholarly Superscript
-      return (
+      return withLink(
         <sup
-          key={i}
           className="inline-block text-[0.72em] font-sans font-bold leading-none px-0.5 mx-0.5 rounded select-none cursor-default align-super transition-colors hover:opacity-100 opacity-90"
           style={{
             color: theme.primaryColor,
             backgroundColor: `${theme.badgeBg}`
           }}
-          title={`Citation reference [${citeNum}]`}
         >
           [{citeNum}]
-        </sup>
+        </sup>,
+        `Citation reference [${citeNum}]`
       );
     }
 
@@ -1607,6 +1626,29 @@ function renderRichText(
     }
     return part;
   });
+}
+
+/** Reference entry text with clickable web links. */
+function renderReferenceText(
+  text: string,
+  theme: typeof THEMES['oxford-classic']
+): React.ReactNode {
+  return splitReferenceLinks(text).map((part, i) =>
+    part.type === 'link' ? (
+      <a
+        key={i}
+        href={part.value}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline decoration-dotted underline-offset-2 break-words hover:opacity-80"
+        style={{ color: theme.primaryColor }}
+      >
+        {part.value}
+      </a>
+    ) : (
+      <React.Fragment key={i}>{part.value}</React.Fragment>
+    )
+  );
 }
 
 const McqQuestionCard: React.FC<{
@@ -2927,7 +2969,9 @@ function renderBlock(
   config: TextbookConfig,
   docStyle: ResolvedDocumentStyle,
   index: number,
-  isMobileFluid = false
+  isMobileFluid = false,
+  /** False inside the hidden measure mirror, so its copies never take the #ref-N anchor. */
+  useAnchorIds = true
 ) {
   const theme = docStyle.theme;
   const headingFont = docStyle.headingFont;
@@ -3480,6 +3524,55 @@ function renderBlock(
             );
           })}
         </div>
+      );
+    }
+
+    case 'references': {
+      const items = block.items || [];
+      const usedIds = new Set<string>();
+      return (
+        <section
+          className={fontSizeClass}
+          data-block-type="references"
+          aria-label={block.title || 'References'}
+        >
+          {block.title && (
+            <div
+              className="flex items-center gap-2 my-4 pl-2.5 border-l-4 [break-inside:avoid]"
+              style={{ borderColor: theme.primaryColor }}
+            >
+              <h2 className="font-bold" style={headingToCss(docStyle.heading2)}>
+                {block.title}
+              </h2>
+            </div>
+          )}
+          <div className={`my-2.5 space-y-1 tb-body-color font-serif ${fontSizeClass}`}>
+            {items.map((item, i) => {
+              const match = item.match(/^\[([^\]]+)\]\s*([\s\S]*)$/);
+              const label = match ? match[1] : String(i + 1);
+              const body = match ? match[2] : item;
+              const anchorId = `ref-${label}`;
+              const idAttr = !useAnchorIds || usedIds.has(anchorId) ? undefined : anchorId;
+              if (idAttr) usedIds.add(anchorId);
+              return (
+                <div
+                  key={i}
+                  id={idAttr}
+                  data-measure-list-item={i}
+                  className="flex items-start gap-2 leading-relaxed [break-inside:avoid] pl-0.5"
+                >
+                  <span
+                    className="shrink-0 font-sans font-bold select-none pt-0.5 tabular-nums text-[0.82em]"
+                    style={{ color: theme.primaryColor }}
+                  >
+                    [{label}]
+                  </span>
+                  <div className="flex-1">{renderReferenceText(body, theme)}</div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       );
     }
 

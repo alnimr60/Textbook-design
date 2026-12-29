@@ -1842,6 +1842,93 @@ function drawPdfLinks(
   }
 }
 
+interface PdfAnchorSheet {
+  page: PDFPage;
+  sheet: HTMLElement;
+  sheetRect: DOMRect;
+  pageWidthPt: number;
+  pageHeightPt: number;
+}
+
+/**
+ * Adds clickable in-document links (`<a href="#id">`, used by citation markers)
+ * after every page exists, so a link can point to a page that comes later.
+ */
+function drawPdfAnchorLinks(pdfDoc: PDFDocument, sheets: PdfAnchorSheet[]): void {
+  const targets = new Map<string, { page: PDFPage; xPt: number; yPt: number }>();
+  for (const entry of sheets) {
+    const scaleX = entry.pageWidthPt / entry.sheetRect.width;
+    const scaleY = entry.pageHeightPt / entry.sheetRect.height;
+    const els = Array.from(entry.sheet.querySelectorAll<HTMLElement>('[id]'));
+    for (const el of els) {
+      const id = el.id;
+      if (!id || !id.startsWith('ref-') || targets.has(id)) continue;
+      if (el.closest('.no-print')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      targets.set(id, {
+        page: entry.page,
+        xPt: (rect.left - entry.sheetRect.left) * scaleX,
+        yPt: entry.pageHeightPt - (rect.top - entry.sheetRect.top) * scaleY
+      });
+    }
+  }
+  if (targets.size === 0) return;
+
+  for (const entry of sheets) {
+    const scaleX = entry.pageWidthPt / entry.sheetRect.width;
+    const scaleY = entry.pageHeightPt / entry.sheetRect.height;
+    const anchors = Array.from(entry.sheet.querySelectorAll<HTMLAnchorElement>('a[href^="#"]'));
+    for (const anchor of anchors) {
+      try {
+        if (anchor.closest('.no-print')) continue;
+        const id = decodeURIComponent((anchor.getAttribute('href') || '').slice(1));
+        const target = targets.get(id);
+        if (!target) continue;
+        const rect = anchor.getBoundingClientRect();
+        if (rect.width < 1 || rect.height < 1) continue;
+        const xA = (rect.left - entry.sheetRect.left) * scaleX;
+        const xB = xA + rect.width * scaleX;
+        const yTop = entry.pageHeightPt - (rect.top - entry.sheetRect.top) * scaleY;
+        const yBottom = entry.pageHeightPt - (rect.bottom - entry.sheetRect.top) * scaleY;
+        const left = Math.max(0, Math.min(entry.pageWidthPt, Math.min(xA, xB)));
+        const right = Math.max(0, Math.min(entry.pageWidthPt, Math.max(xA, xB)));
+        const bottom = Math.max(0, Math.min(entry.pageHeightPt, Math.min(yTop, yBottom)));
+        const top = Math.max(0, Math.min(entry.pageHeightPt, Math.max(yTop, yBottom)));
+        if (right - left < 1 || top - bottom < 1) continue;
+
+        const ctx = pdfDoc.context;
+        const dest = PDFArray.withContext(ctx);
+        dest.push(target.page.ref);
+        dest.push(PDFName.of('XYZ'));
+        dest.push(PDFNumber.of(Number(target.xPt.toFixed(2))));
+        dest.push(PDFNumber.of(Number(Math.min(entry.pageHeightPt, Math.max(0, target.yPt)).toFixed(2))));
+        dest.push(PDFNull);
+
+        const annot = ctx.obj({}) as PDFDict;
+        annot.set(PDFName.of('Type'), PDFName.of('Annot'));
+        annot.set(PDFName.of('Subtype'), PDFName.of('Link'));
+        const rectArr = PDFArray.withContext(ctx);
+        rectArr.push(PDFNumber.of(Number(left.toFixed(2))));
+        rectArr.push(PDFNumber.of(Number(bottom.toFixed(2))));
+        rectArr.push(PDFNumber.of(Number(right.toFixed(2))));
+        rectArr.push(PDFNumber.of(Number(top.toFixed(2))));
+        annot.set(PDFName.of('Rect'), rectArr);
+        const borderArr = PDFArray.withContext(ctx);
+        borderArr.push(PDFNumber.of(0));
+        borderArr.push(PDFNumber.of(0));
+        borderArr.push(PDFNumber.of(0));
+        annot.set(PDFName.of('Border'), borderArr);
+        annot.set(PDFName.of('F'), PDFNumber.of(4));
+        annot.set(PDFName.of('Dest'), dest);
+        entry.page.node.addAnnot(ctx.register(annot));
+      } catch {
+        // A broken link never stops the export
+      }
+    }
+  }
+}
+
 export interface PdfOutlineEntry {
   title: string;
   level: number;
@@ -2006,6 +2093,7 @@ export async function downloadDirectPdf(
     pdfDoc.setModificationDate(new Date());
 
     const outlineEntries: PdfOutlineEntry[] = [];
+    const anchorPages: PdfAnchorSheet[] = [];
 
     for (let i = 0; i < totalPages; i++) {
       const sheet = sheets[i];
@@ -2025,6 +2113,7 @@ export async function downloadDirectPdf(
       }
 
       const page = pdfDoc.addPage([widthPt, heightPt]);
+      anchorPages.push({ page, sheet, sheetRect, pageWidthPt: widthPt, pageHeightPt: heightPt });
 
       // Layer 1: Paper fill, backgrounds, rounded cards, borders, hairline dividers, table rules
       drawVectorBoxesAndBorders(page, sheet, sheetRect, widthPt, heightPt, colorConv);
@@ -2073,6 +2162,11 @@ export async function downloadDirectPdf(
       }
     }
 
+    try {
+      drawPdfAnchorLinks(pdfDoc, anchorPages);
+    } catch {
+      // In-document links are optional; the PDF still exports without them.
+    }
     addPdfOutlines(pdfDoc, outlineEntries);
 
     onProgress?.({
