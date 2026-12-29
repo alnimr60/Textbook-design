@@ -1,4 +1,40 @@
-import React, { useLayoutEffect, useRef } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { toggleEmphasis } from '../utils/findReplace';
+
+/**
+ * Wraps the selected words inside a contentEditable field with bold (`**`) or
+ * italic (`*`) markers, or removes the markers when present. Returns true on change.
+ */
+export function applyEmphasisToEditable(el: HTMLElement | null, kind: 'bold' | 'italic'): boolean {
+  if (!el || typeof window === 'undefined' || !window.getSelection) return false;
+  const selection = window.getSelection();
+  if (!selection || selection.rangeCount === 0) return false;
+  const range = selection.getRangeAt(0);
+  if (!el.contains(range.startContainer) || !el.contains(range.endContainer)) return false;
+  const before = range.cloneRange();
+  before.selectNodeContents(el);
+  before.setEnd(range.startContainer, range.startOffset);
+  const start = before.toString().length;
+  const length = range.toString().length;
+  if (length === 0) return false;
+  const text = el.innerText || '';
+  const next = toggleEmphasis(text, start, start + length, kind);
+  if (next.text === text) return false;
+  el.innerText = next.text;
+  el.dispatchEvent(new InputEvent('input', { bubbles: true }));
+  try {
+    el.focus();
+    const caret = document.createRange();
+    caret.selectNodeContents(el);
+    caret.collapse(false);
+    selection.removeAllRanges();
+    selection.addRange(caret);
+  } catch {
+    // caret placement is optional
+  }
+  return true;
+}
 
 export interface EditableTextProps {
   /** Initial text. Edited in place with contentEditable; committed on blur. */
@@ -13,6 +49,8 @@ export interface EditableTextProps {
   singleLine?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  /** Show the small Bold / Italic toolbar while the field has focus. */
+  formatToolbar?: boolean;
 }
 
 /**
@@ -30,7 +68,8 @@ export const EditableText: React.FC<EditableTextProps> = ({
   style,
   singleLine = false,
   placeholder,
-  ariaLabel
+  ariaLabel,
+  formatToolbar = false
 }) => {
   const ref = useRef<HTMLElement | null>(null);
   const latestRef = useRef(value);
@@ -38,6 +77,7 @@ export const EditableText: React.FC<EditableTextProps> = ({
   const doneRef = useRef(false);
   const callbacksRef = useRef({ onChange, onDone, closeOnBlur });
   callbacksRef.current = { onChange, onDone, closeOnBlur };
+  const [toolbarAt, setToolbarAt] = useState<{ top: number; left: number } | null>(null);
 
   useLayoutEffect(() => {
     const el = ref.current;
@@ -86,6 +126,7 @@ export const EditableText: React.FC<EditableTextProps> = ({
   };
 
   const handleBlur = () => {
+    setToolbarAt(null);
     if (doneRef.current) return;
     const cleaned = clean(latestRef.current);
     if (cleaned !== originalRef.current) {
@@ -98,7 +139,23 @@ export const EditableText: React.FC<EditableTextProps> = ({
     }
   };
 
+  const showToolbar = () => {
+    if (!formatToolbar || typeof window === 'undefined') return;
+    const el = ref.current;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    const top = Math.max(6, r.top - 36);
+    const left = Math.max(6, Math.min(window.innerWidth - 84, r.right - 76));
+    setToolbarAt({ top, left });
+  };
+
   const handleKeyDown = (event: React.KeyboardEvent<HTMLElement>) => {
+    const mod = event.ctrlKey || event.metaKey;
+    if (formatToolbar && mod && !event.altKey && (event.key.toLowerCase() === 'b' || event.key.toLowerCase() === 'i')) {
+      event.preventDefault();
+      applyEmphasisToEditable(ref.current, event.key.toLowerCase() === 'b' ? 'bold' : 'italic');
+      return;
+    }
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
@@ -135,21 +192,59 @@ export const EditableText: React.FC<EditableTextProps> = ({
   };
 
   return (
-    <Tag
-      ref={ref as React.Ref<HTMLElement>}
-      className={`tb-inline-editor outline-none ${singleLine ? 'whitespace-pre' : 'whitespace-pre-wrap'} ${className}`}
-      style={style}
-      contentEditable="plaintext-only"
-      suppressContentEditableWarning
-      role="textbox"
-      aria-label={ariaLabel || placeholder || 'Edit text'}
-      aria-multiline={!singleLine}
-      data-placeholder={placeholder || ''}
-      spellCheck
-      onInput={handleInput}
-      onBlur={handleBlur}
-      onKeyDown={handleKeyDown}
-      onPaste={handlePaste}
-    />
+    <>
+      <Tag
+        ref={ref as React.Ref<HTMLElement>}
+        className={`tb-inline-editor outline-none ${singleLine ? 'whitespace-pre' : 'whitespace-pre-wrap'} ${className}`}
+        style={style}
+        contentEditable="plaintext-only"
+        suppressContentEditableWarning
+        role="textbox"
+        aria-label={ariaLabel || placeholder || 'Edit text'}
+        aria-multiline={!singleLine}
+        data-placeholder={placeholder || ''}
+        spellCheck
+        onInput={handleInput}
+        onBlur={handleBlur}
+        onFocus={showToolbar}
+        onKeyUp={showToolbar}
+        onClick={showToolbar}
+        onKeyDown={handleKeyDown}
+        onPaste={handlePaste}
+      />
+      {formatToolbar &&
+        toolbarAt &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            className="fixed z-[90] flex items-center gap-0.5 rounded-lg border border-neutral-200 bg-white px-1 py-0.5 shadow-lg no-print"
+            style={{ top: toolbarAt.top, left: toolbarAt.left }}
+            data-format-toolbar
+            onMouseDown={(e) => e.preventDefault()}
+          >
+            <button
+              type="button"
+              title="Bold (Ctrl+B)"
+              aria-label="Bold"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyEmphasisToEditable(ref.current, 'bold')}
+              className="w-7 h-7 inline-flex items-center justify-center rounded-md text-xs font-black text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+            >
+              B
+            </button>
+            <button
+              type="button"
+              title="Italic (Ctrl+I)"
+              aria-label="Italic"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => applyEmphasisToEditable(ref.current, 'italic')}
+              className="w-7 h-7 inline-flex items-center justify-center rounded-md text-xs font-semibold italic text-neutral-700 hover:bg-neutral-100 cursor-pointer"
+            >
+              I
+            </button>
+          </div>,
+          document.body
+        )}
+    </>
   );
 };

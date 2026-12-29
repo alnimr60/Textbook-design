@@ -1,8 +1,20 @@
-import { BlockType, ParsedBlock } from '../types';
+import { BlockType, ParsedBlock, StructureDetection } from '../types';
 
 export interface ImportReportCount {
   label: string;
   count: number;
+}
+
+/** One uncertain block shown in the "Needs review" list after an import. */
+export interface ImportReviewItem {
+  id: string;
+  blockId: string;
+  overrideKey?: string;
+  text: string;
+  line?: number;
+  currentType: BlockType;
+  /** Why this block needs a check, for example "Heading guessed from title case". */
+  reason: string;
 }
 
 export interface ImportReport {
@@ -11,6 +23,8 @@ export interface ImportReport {
   counts: ImportReportCount[];
   imageCount: number;
   warnings: string[];
+  /** Low-confidence blocks that the user can fix with one click. */
+  review: ImportReviewItem[];
 }
 
 const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
@@ -47,15 +61,34 @@ const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
   image: 'Image'
 };
 
+const DETECTION_REASONS: Record<StructureDetection['reason'], string> = {
+  'heading-numbered': 'Heading guessed from a number',
+  'heading-known': 'Heading matched a common section name',
+  'heading-caps': 'Heading guessed from capital letters',
+  'heading-standalone': 'Heading guessed from a short standalone line',
+  'pasted-format': 'Heading came from the file format'
+};
+
 export function isRemoteOrInlineImage(src: string): boolean {
   return /^(https?:|data:image\/)/i.test(src || '');
+}
+
+function normalizeForMatch(text: string): string {
+  return (text || '').replace(/\*\*|__|\*|_/g, '').replace(/\s+/g, ' ').trim();
+}
+
+/** Short text shown in the review list. */
+function shortLabel(text: string, max = 70): string {
+  const clean = (text || '').replace(/\s+/g, ' ').trim();
+  return clean.length > max ? `${clean.slice(0, max - 1).trim()}…` : clean;
 }
 
 /** Short summary shown after a file is imported. */
 export function buildImportReport(
   fileName: string,
   rawText: string,
-  blocks: ParsedBlock[]
+  blocks: ParsedBlock[],
+  detections: StructureDetection[] = []
 ): ImportReport {
   const counts = new Map<string, number>();
   const images: ParsedBlock[] = [];
@@ -87,6 +120,33 @@ export function buildImportReport(
     }
   }
 
+  // Low-confidence blocks: headings the analyzer guessed with medium confidence.
+  const review: ImportReviewItem[] = [];
+  const usedBlockIds = new Set<string>();
+  detections
+    .filter((d) => d.confidence === 'medium')
+    .forEach((detection, index) => {
+      const wanted = normalizeForMatch(detection.text);
+      const block = blocks.find(
+        (b) =>
+          !usedBlockIds.has(b.id) &&
+          (b.overrideKey || b.id) &&
+          normalizeForMatch(b.rawText) === wanted &&
+          (b.type.startsWith('heading-') || b.type === 'paragraph' || b.type === 'callout')
+      );
+      if (!block) return;
+      usedBlockIds.add(block.id);
+      review.push({
+        id: `review-${index}`,
+        blockId: block.id,
+        overrideKey: block.overrideKey,
+        text: shortLabel(detection.text),
+        line: detection.line,
+        currentType: block.type,
+        reason: DETECTION_REASONS[detection.reason] || 'Check the block type'
+      });
+    });
+
   const orderedCounts = Array.from(counts.entries())
     .map(([label, count]) => ({ label, count }))
     .sort((a, b) => b.count - a.count);
@@ -96,6 +156,7 @@ export function buildImportReport(
     totalBlocks: blocks.length,
     counts: orderedCounts,
     imageCount: images.length,
-    warnings
+    warnings,
+    review
   };
 }

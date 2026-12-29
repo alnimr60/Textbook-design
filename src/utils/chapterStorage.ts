@@ -184,6 +184,13 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
       'ornament'
     ) as TextbookConfig['dividerStyle'],
     mirrorMargins: input.mirrorMargins === true,
+    chapterStartsRecto: input.chapterStartsRecto === true,
+    frontMatterRoman: input.frontMatterRoman === true,
+    printCropMarks: input.printCropMarks === true,
+    printBleedMm:
+      typeof input.printBleedMm === 'number' && Number.isFinite(input.printBleedMm)
+        ? Math.min(10, Math.max(0, input.printBleedMm))
+        : undefined,
     styleOverrides,
     boxes,
     layout: sanitizeLayoutSettings(input.layout)

@@ -7,6 +7,7 @@ import {
   Loader2,
   Menu,
   Redo2,
+  Search,
   Sparkles,
   Undo2,
   Upload
@@ -37,6 +38,11 @@ export interface TopBarProps {
   isExporting: boolean;
   exportProgress: ExportProgressInfo | null;
   isImporting: boolean;
+  /** Find and replace button state (desktop). */
+  searchOpen?: boolean;
+  onToggleSearch?: () => void;
+  /** Search bar shown under the top bar. */
+  searchBar?: React.ReactNode;
 }
 
 const iconButton =
@@ -59,7 +65,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   onSmartQuotes,
   isExporting,
   exportProgress,
-  isImporting
+  isImporting,
+  searchOpen = false,
+  onToggleSearch,
+  searchBar
 }) => {
   const [examplesOpen, setExamplesOpen] = useState(false);
   const examplesRef = useRef<HTMLDivElement>(null);
@@ -147,6 +156,19 @@ export const TopBar: React.FC<TopBarProps> = ({
         </div>
 
         <div className="w-px h-6 bg-neutral-200 mx-1" />
+
+        {onToggleSearch && (
+          <button
+            type="button"
+            onClick={onToggleSearch}
+            title="Find and replace text"
+            aria-label="Find and replace"
+            aria-pressed={searchOpen}
+            className={`${iconButton} ${searchOpen ? 'bg-neutral-100 text-neutral-900' : ''}`}
+          >
+            <Search className="w-4 h-4" />
+          </button>
+        )}
 
         <div className="relative" ref={examplesRef}>
           <button
@@ -309,6 +331,8 @@ export const TopBar: React.FC<TopBarProps> = ({
           <span>PDF</span>
         </button>
       </div>
+
+      {searchBar && <div className="border-t border-neutral-100">{searchBar}</div>}
     </header>
   );
 };

@@ -9,6 +9,12 @@ export interface PageData {
   blocks: ParsedBlock[];
   /** Extra height (in page pixels) that is cut off at the bottom of this page. 0 or missing means the page fits. */
   overflowPx?: number;
+  /** Text shown in the running bars instead of the page number (for example i, ii or 1). */
+  pageLabel?: string;
+  /** An empty page added so a chapter starts on a right-hand page. */
+  isBlank?: boolean;
+  /** A page before the chapter body (title page or table of contents). */
+  isFrontMatter?: boolean;
 }
 
 export interface MeasuredLayoutMetrics {
@@ -1193,12 +1199,57 @@ function finalizePageBlocks(pageBlocks: ParsedBlock[]): ParsedBlock[] {
  * Strictly sequential linear paginator.
  * Preserves 100% of the input text order, words, and structure without reordering or dropping content.
  */
+/** Roman number for 1..3999, lower case (i, ii, iii, iv, ...). */
+export function toRoman(value: number): string {
+  let n = Math.max(1, Math.min(3999, Math.floor(value || 1)));
+  const table: Array<[number, string]> = [
+    [1000, 'm'], [900, 'cm'], [500, 'd'], [400, 'cd'], [100, 'c'], [90, 'xc'],
+    [50, 'l'], [40, 'xl'], [10, 'x'], [9, 'ix'], [5, 'v'], [4, 'iv'], [1, 'i']
+  ];
+  let out = '';
+  for (const [num, sym] of table) {
+    while (n >= num) {
+      out += sym;
+      n -= num;
+    }
+  }
+  return out;
+}
+
+function isFrontMatterPage(page: PageData): boolean {
+  if (page.isBlank || page.blocks.length === 0) return false;
+  return page.blocks.every((b) => b.type === 'title-page' || b.type === 'toc');
+}
+
+/**
+ * Front matter pages (title page, table of contents) get i, ii, iii.
+ * The chapter body starts again at 1. Blank pages stay unnumbered.
+ */
+export function labelFrontMatterPages(pages: PageData[]): PageData[] {
+  let frontCount = 0;
+  let bodyCount = 0;
+  let inFront = true;
+  return pages.map((page) => {
+    if (inFront && (isFrontMatterPage(page) || page.isBlank)) {
+      if (page.isBlank) return { ...page, pageLabel: '' };
+      frontCount += 1;
+      return { ...page, isFrontMatter: true, pageLabel: toRoman(frontCount) };
+    }
+    inFront = false;
+    if (page.isBlank) return { ...page, pageLabel: '' };
+    bodyCount += 1;
+    return { ...page, pageLabel: String(bodyCount) };
+  });
+}
+
 export function paginateBlocks(
   blocks: ParsedBlock[],
   config: TextbookConfig,
   hasSubtitle: boolean,
   hasEpigraph: boolean,
-  measuredMetrics?: MeasuredLayoutMetrics
+  measuredMetrics?: MeasuredLayoutMetrics,
+  /** First page number of this chapter in the book (1 for a chapter on its own). */
+  startPageNumber: number = 1
 ): PageData[] {
   // Filter out any ghost/empty blocks that have zero printable content
   const validBlocks = blocks.filter((b) => {
@@ -1222,8 +1273,10 @@ export function paginateBlocks(
     return true;
   });
 
+  const firstPage = Number.isFinite(startPageNumber) ? Math.max(1, Math.floor(startPageNumber)) : 1;
+
   if (validBlocks.length === 0) {
-    return [{ pageNumber: 1, isFirstPage: true, blocks: [] }];
+    return [{ pageNumber: firstPage, isFirstPage: true, blocks: [] }];
   }
 
   const isTwoColumn = config.columnLayout === 'two-column';
@@ -1277,6 +1330,11 @@ export function paginateBlocks(
     : trueInnerHeight * singleColumnFillRatio;
 
   const pages: PageData[] = [];
+  // A chapter must start on a right-hand (odd) page. If the book reaches this
+  // chapter on an even page, add a blank page first.
+  if (config.chapterStartsRecto && firstPage % 2 === 0) {
+    pages.push({ pageNumber: firstPage, isFirstPage: false, isBlank: true, blocks: [] });
+  }
   let currentPageBlocks: ParsedBlock[] = [];
   let currentUsedHeight = 0;
   let isFirst = true;
@@ -1285,7 +1343,7 @@ export function paginateBlocks(
   const pushPage = () => {
     const overflow = Math.round(currentUsedHeight - currentCapacity);
     pages.push({
-      pageNumber: pages.length + 1,
+      pageNumber: firstPage + pages.length,
       isFirstPage: isFirst,
       blocks: finalizePageBlocks(currentPageBlocks),
       ...(overflow > 1 ? { overflowPx: overflow } : {})
@@ -1313,7 +1371,7 @@ export function paginateBlocks(
         isFirst = false;
         currentCapacity = subsequentCapacity;
       }
-      pages.push({ pageNumber: pages.length + 1, isFirstPage: false, blocks: [block] });
+      pages.push({ pageNumber: firstPage + pages.length, isFirstPage: false, blocks: [block] });
       continue;
     }
 
@@ -1422,11 +1480,12 @@ export function paginateBlocks(
     return p.blocks.length > 0 && p.blocks.some((b) => b.type !== 'divider');
   });
 
-  // Re-number remaining pages sequentially
-  return cleanedPages.map((p, i) => ({
+  // Re-number remaining pages sequentially from the chapter's first page.
+  const numbered = cleanedPages.map((p, i) => ({
     ...p,
-    pageNumber: i + 1,
+    pageNumber: firstPage + i,
     isFirstPage: i === 0
   }));
+  return config.frontMatterRoman ? labelFrontMatterPages(numbered) : numbered;
 }
 

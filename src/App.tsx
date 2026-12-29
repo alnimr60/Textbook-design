@@ -17,8 +17,11 @@ import { applyQuickSet, markActiveQuickSet } from './utils/quickSets';
 import { resolveDocumentStyle } from './utils/styleTokens';
 import { convertDocxFileToRichText } from './utils/richTextImport';
 import { prepareMarkdownForImport } from './utils/markdownImport';
-import { buildImportReport, type ImportReport } from './utils/importReport';
+import { buildImportReport, type ImportReport, type ImportReviewItem } from './utils/importReport';
 import { ImportReportModal } from './components/ImportReportModal';
+import { FindReplaceBar } from './components/FindReplaceBar';
+import type { FindMatch } from './utils/findReplace';
+import { altTextFromFileName, imageFileToDataUrl, isImageFile } from './utils/imageInsert';
 import { getPageDimensionsMm } from './utils/pageSizes';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import {
@@ -63,6 +66,7 @@ import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
 import { WritingGoalBar } from './components/WritingGoalBar';
+import { TourCard } from './components/TourCard';
 import { TextbookRenderer, type RendererEditingHooks } from './components/TextbookRenderer';
 
 /** Theme + font each example chapter opens with. */
@@ -160,6 +164,18 @@ async function waitForStagingReady(timeoutMs = 6000): Promise<void> {
   }
 }
 
+const TOUR_STORAGE_KEY = 'pixelhint:tour:v1';
+
+/** The quick tour shows once, until the user closes it. */
+function shouldShowTour(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(TOUR_STORAGE_KEY) !== 'done';
+  } catch {
+    return false;
+  }
+}
+
 function chapterHasContent(chapter: BookChapter): boolean {
   return Boolean(chapter.doc.rawText.trim()) || chapter.doc.extraBlocks.some((b) => !isEmptyExtraBlock(b));
 }
@@ -238,11 +254,14 @@ export default function App() {
   const [exportProgress, setExportProgress] = useState<ExportProgressInfo | null>(null);
   const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [tourOpen, setTourOpen] = useState(shouldShowTour);
   const [notice, setNotice] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   /* ------------------------------------------------------------------ */
@@ -759,19 +778,29 @@ export default function App() {
             });
           },
           chapter.config.pageOrientation || 'portrait',
-          { download: false }
+          {
+            download: false,
+            printHouse: chapter.config.printCropMarks
+              ? { cropMarks: true, bleedMm: chapter.config.printBleedMm ?? 3 }
+              : undefined
+          }
         );
         parts.push({ title, blob: result.blob });
         URL.revokeObjectURL(result.blobUrl);
         donePages += result.totalPages;
       }
-      const merged = await mergeChapterPdfs(parts, snapshot.name, (progress) => {
-        setExportProgress({
-          current: progress.currentPage,
-          total: progress.totalPages,
-          message: progress.message
-        });
-      });
+      const merged = await mergeChapterPdfs(
+        parts,
+        snapshot.name,
+        (progress) => {
+          setExportProgress({
+            current: progress.currentPage,
+            total: progress.totalPages,
+            message: progress.message
+          });
+        },
+        { chapterStartsRecto: Boolean(chapters[0]?.config.chapterStartsRecto) }
+      );
       downloadPdfResult(merged);
       setPdfReadyResult(merged);
       showNotice(`Book PDF exported: ${merged.filename}`);
@@ -862,7 +891,9 @@ export default function App() {
           callouts: calloutConfig
         });
         const reportParsed = parseTextbookChapter(reportAnalysis.markedText, { callouts: calloutConfig });
-        setImportReport(buildImportReport(file.name, importedText, reportParsed.blocks));
+        setImportReport(
+          buildImportReport(file.name, importedText, reportParsed.blocks, reportAnalysis.detections)
+        );
       } catch {
         setImportReport(null);
       }
@@ -877,6 +908,109 @@ export default function App() {
     } finally {
       setIsImporting(false);
       if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Import review: jump to a block or change its type                  */
+  /* ------------------------------------------------------------------ */
+
+  const handleReviewJump = (blockId: string) => {
+    setImportReport(null);
+    scrollToBlock(blockId);
+  };
+
+  const handleReviewType = (item: ImportReviewItem, choice: BlockTypeChoice) => {
+    if (item.overrideKey) handleBlockTypeChoice(item.overrideKey, choice);
+    setImportReport((prev) =>
+      prev ? { ...prev, review: prev.review.filter((r) => r.id !== item.id) } : prev
+    );
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Local image insert                                                  */
+  /* ------------------------------------------------------------------ */
+
+  const handleAddImageClick = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setDrawerOpen(false);
+    setSheetOpen(false);
+    imageInputRef.current?.click();
+  };
+
+  const handleImagePicked = async (file: File | null | undefined) => {
+    if (!file) return;
+    if (!isImageFile(file)) {
+      showNotice('That file is not an image.');
+      return;
+    }
+    try {
+      const { dataUrl } = await imageFileToDataUrl(file);
+      if (!dataUrl) {
+        showNotice('Could not open that image.');
+        return;
+      }
+      const used = new Set(blocksRef.current.map((b) => b.id));
+      let n = 1;
+      for (const b of docRef.current.extraBlocks) {
+        const match = /^img-(\d+)$/.exec(b.id);
+        if (match) n = Math.max(n, Number(match[1]) + 1);
+      }
+      while (used.has(`img-${n}`)) n += 1;
+      const id = `img-${n}`;
+      const alt = altTextFromFileName(file.name) || 'Image';
+      const block: ParsedBlock = {
+        id,
+        overrideKey: `extra:${id}`,
+        keepEmpty: true,
+        type: 'image',
+        rawText: alt,
+        imageSrc: dataUrl,
+        imageAlt: alt,
+        imageCaption: ''
+      };
+      updateDoc((prev) => ({ ...prev, extraBlocks: [...prev.extraBlocks, block] }), true);
+      setEditingBlockId(null);
+      setEditingMeta(null);
+      setSelectedBlockId(id);
+      if (!isDesktop) setSheetOpen(true);
+      showNotice('Image added. Set the alt text and caption in Design.');
+    } catch (err) {
+      console.error('Image insert failed:', err);
+      showNotice('Could not add that image. Please try another file.');
+    } finally {
+      if (imageInputRef.current) imageInputRef.current.value = '';
+    }
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Find and replace                                                    */
+  /* ------------------------------------------------------------------ */
+
+  const closeTour = () => {
+    setTourOpen(false);
+    try {
+      window.localStorage.setItem(TOUR_STORAGE_KEY, 'done');
+    } catch {
+      // Private mode: the tour shows again next time.
+    }
+  };
+
+  const handleFindReplace = (nextText: string) => {
+    updateDoc(
+      (prev) => (prev.rawText === nextText ? prev : { ...prev, rawText: nextText }),
+      true
+    );
+  };
+
+  const handleFindJump = (match: FindMatch) => {
+    const matched = match.text;
+    const target = blocksRef.current.find((b) => (b.rawText || '').includes(matched));
+    if (target) {
+      scrollToBlock(target.id, false);
+    } else {
+      showNotice('This match is in a block that is not on the page yet.');
     }
   };
 
@@ -1038,30 +1172,39 @@ export default function App() {
     setEditingMeta(null);
   };
 
-  const jumpToEntry = (entry: OutlineEntry) => {
+  /** Scrolls the page to a block (or the top) and selects it. */
+  const scrollToBlock = (blockId: string | null, closeDrawerAfter = true) => {
     const active = document.activeElement as HTMLElement | null;
     if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
-    setDrawerOpen(false);
+    if (closeDrawerAfter) setDrawerOpen(false);
     const scroller = scrollRef.current;
     if (!scroller) return;
 
     const run = () => {
-      if (!entry.blockId) {
+      if (!blockId) {
         scroller.scrollTo({ top: 0, behavior: 'smooth' });
         return;
       }
-      const target = scroller.querySelector(
-        `[data-block-id="${entry.blockId}"]`
-      ) as HTMLElement | null;
+      const target = scroller.querySelector(`[data-block-id="${blockId}"]`) as HTMLElement | null;
       if (!target) return;
       const sRect = scroller.getBoundingClientRect();
       const r = target.getBoundingClientRect();
       const top = scroller.scrollTop + (r.top - sRect.top) - (isPhone ? 12 : 20);
       scroller.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-      setSelectedBlockId(entry.blockId);
+      setSelectedBlockId(blockId);
     };
-    requestAnimationFrame(() => requestAnimationFrame(run));
+    // A hidden tab pauses animation frames, so a short timeout also runs the jump.
+    let ran = false;
+    const once = () => {
+      if (ran) return;
+      ran = true;
+      run();
+    };
+    requestAnimationFrame(() => requestAnimationFrame(once));
+    window.setTimeout(once, 120);
   };
+
+  const jumpToEntry = (entry: OutlineEntry) => scrollToBlock(entry.blockId || null);
 
   /* ------------------------------------------------------------------ */
   /* PDF export                                                          */
@@ -1094,6 +1237,9 @@ export default function App() {
         return;
       }
 
+      const printHouse = config.printCropMarks
+        ? { cropMarks: true, bleedMm: config.printBleedMm ?? 3 }
+        : undefined;
       const result = await downloadDirectPdf(
         activeMetadata.chapterTitle || 'Textbook_Chapter',
         config.pageFormat,
@@ -1104,7 +1250,8 @@ export default function App() {
             message: progress.message
           });
         },
-        config.pageOrientation || 'portrait'
+        config.pageOrientation || 'portrait',
+        printHouse ? { printHouse } : undefined
       );
       setPdfReadyResult(result);
     } catch (err) {
@@ -1282,6 +1429,13 @@ export default function App() {
         >
           Smart quotes
         </button>
+        <button
+          type="button"
+          onClick={handleAddImageClick}
+          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+        >
+          Add image
+        </button>
       </div>
     </div>
   );
@@ -1322,6 +1476,18 @@ export default function App() {
         isExporting={isExporting}
         exportProgress={exportProgress}
         isImporting={isImporting}
+        searchOpen={findOpen}
+        onToggleSearch={() => setFindOpen((prev) => !prev)}
+        searchBar={
+          findOpen ? (
+            <FindReplaceBar
+              text={doc.rawText}
+              onReplaceText={handleFindReplace}
+              onJumpToMatch={handleFindJump}
+              onClose={() => setFindOpen(false)}
+            />
+          ) : null
+        }
       />
 
       <main className="flex-1 flex overflow-hidden min-h-0 relative">
@@ -1447,6 +1613,17 @@ export default function App() {
               >
                 <Plus className="w-3 h-3" />
                 <span>Add block</span>
+              </button>
+              <button
+                type="button"
+                onClick={handleAddImageClick}
+                title="Add a local image"
+                aria-label="Add image"
+                data-testid="add-image"
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
+              >
+                <Plus className="w-3 h-3" />
+                <span>Add image</span>
               </button>
             </footer>
           )}
@@ -1604,7 +1781,12 @@ export default function App() {
       )}
 
       {/* Import report */}
-      <ImportReportModal report={importReport} onClose={() => setImportReport(null)} />
+      <ImportReportModal
+        report={importReport}
+        onClose={() => setImportReport(null)}
+        onJumpToBlock={handleReviewJump}
+        onChangeBlockType={handleReviewType}
+      />
 
       {/* PDF ready modal */}
       <PdfReadyModal
@@ -1615,6 +1797,19 @@ export default function App() {
         filename={pdfReadyResult?.filename || 'Textbook_Chapter.pdf'}
         chapterTitle={activeMetadata.chapterTitle}
         totalPages={pdfReadyResult?.totalPages}
+      />
+
+      {/* Hidden image input */}
+      <input
+        ref={imageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        className="hidden"
+        data-testid="image-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          void handleImagePicked(file);
+        }}
       />
 
       {/* Hidden backup input */}
@@ -1640,6 +1835,9 @@ export default function App() {
           void handleFilePicked(file);
         }}
       />
+
+      {/* Quick tour, first run only */}
+      {tourOpen && <TourCard onClose={closeTour} />}
 
       {/* Quiet notice toast */}
       {notice && (

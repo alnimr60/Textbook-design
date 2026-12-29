@@ -435,6 +435,14 @@ export interface TextbookConfig {
   dividerStyle?: DividerStyle;
   /** Mirror left and right margins on even pages, as in a bound book. */
   mirrorMargins?: boolean;
+  /** Start each chapter on a right-hand (odd) page; a blank page fills the gap. */
+  chapterStartsRecto?: boolean;
+  /** Show Roman numerals on front matter pages (title page and table of contents). */
+  frontMatterRoman?: boolean;
+  /** Print-house export: add crop marks and a bleed area around the trim size. */
+  printCropMarks?: boolean;
+  /** Print-house export: bleed size in millimetres (0-10). */
+  printBleedMm?: number;
   styleOverrides?: StyleOverrides;
   /** Callout box behaviour and per-box settings. */
   boxes?: BoxSettings;

@@ -1,27 +1,77 @@
-# Textbook Chapter PDF Designer
+# PixelHint — Textbook Chapter PDF Designer
 
-Turn typed, pasted or Word-imported notes into a styled, paginated textbook PDF — no AI required.
+PixelHint turns a chapter text into a print-ready textbook chapter. You write
+or paste the text; the app sets the pages, headings, boxes, tables and figures
+with one theme. The page you see on screen is the page in the PDF.
 
-- **No wording changes.** Plain text is never rewritten. Explicit Markdown and tags still work.
-- **Automatic structure.** A local, deterministic analyzer detects headings, callouts, lists and tables. Every detected block has a small **Type** control in the preview so you can correct it in one click.
-- **Rich input.** Paste from Word / Google Docs / web pages (headings and quotes are preserved as hidden structure hints) or import a `.docx` file directly. Lists stay readable plain text.
-- **Full visual control.** Themes are starting points. The Styles drawer lets you adjust page size, orientation, margins, paper tone/background, colours, body and heading fonts, sizes, line height, alignment, block colours, running header/footer, page numbers and a text watermark (single or tiled).
-- **Reusable presets.** Save your current look as a named preset in this browser's `localStorage`.
-- **Vector PDF export.** Font embedding, page geometry (portrait/landscape), margins and watermark are carried from the exact same resolved style tokens used by the preview.
+## What it does
 
-## Run locally
+- **Write or import:** type in the page, paste from Word, or import `.docx`,
+  `.md` and `.txt` files. Word import keeps headings, lists, tables and images.
+  A **Needs review** list shows low-confidence blocks so you can fix them with
+  one click.
+- **Structure detection:** numbered headings, common section names, boxes,
+  tables, equations, MCQs, matching questions and flow charts become styled
+  blocks. You can change any block type by hand.
+- **Design:** 16 themes, page sizes (A4, Letter, Textbook, Crown Quarto, Trade
+  Paperback), one or two columns, body and heading fonts, margins, paper tone,
+  running header and footer, watermark, chapter opener, title page, closing
+  page and automatic table of contents.
+- **Book workspace:** one book holds many chapters. Add, rename, switch and
+  delete chapters. **Export book PDF** joins all chapters into one file with a
+  bookmark per chapter.
+- **Backup:** **Save backup** writes the whole book (chapters and design) to a
+  `.json` file. **Open backup** loads it again on any computer.
+- **Images:** **Add image** puts a local picture in the page. Large photos are
+  downscaled. Set the alt text and caption in the Design panel.
+- **Find and replace:** search the chapter, jump through matches, replace one
+  or all. The editor toolbar has Bold and Italic buttons (also Ctrl+B / Ctrl+I).
+- **Maths:** write display math with `$$...$$` or `\[...\]` and inline math
+  with `$...$` in a paragraph. LaTeX commands such as `\frac`, `\sqrt`,
+  `\alpha`, `\sum`, `\sin` and `\vec` are drawn as math. The PDF keeps the LaTeX
+  source as selectable text.
+- **Page rules:** mirror margins on facing pages, start each chapter on a
+  right-hand page with a blank page when needed, and Roman numerals on front
+  matter.
+- **Print house:** opt in to a 3 mm bleed area and crop marks. The PDF gets a
+  trim box for the printer.
+- **Accessible PDF:** the export writes a structure tree with document
+  language, heading tags, paragraphs, lists, tables and figure alt text.
+- **EPUB:** reflowable e-book export for e-readers.
+- **Local first:** the book is saved in the browser (`localStorage`). No
+  account and no server are needed.
+
+## Run the app
 
 ```bash
 npm install
-npm run dev
+npm run dev        # http://127.0.0.1:3000
+npm run lint       # TypeScript check
+npm test           # unit tests (vitest)
+npm run build      # production build + server bundle
+npm start          # serve the production build
 ```
 
-Open http://localhost:3000.
+## Project layout
 
-## Checks
+- `src/App.tsx` — app state: book, chapters, import, export, tour.
+- `src/components/` — top bar, outline and book panel, design panel,
+  textbook renderer, inline editors, import report, find and replace, tour.
+- `src/utils/textbookParser.ts` — turns plain text into styled blocks.
+- `src/utils/structureAnalyzer.ts` — guesses headings in the editor text.
+- `src/utils/paginator.ts` — measured page breaks, split rules, blank recto
+  pages and page labels.
+- `src/utils/pdfExport.ts` — vector PDF engine: fonts, text, images, links,
+  bookmarks, structure tags, print marks.
+- `src/utils/bookPdf.ts` — merges chapter PDFs into one book.
+- `src/utils/epubExport.ts` — EPUB export.
+- `docs/next-features-plan.md` — feature plan and checks.
 
-```bash
-npm run lint
-npm test
-npm run build
-```
+## Export notes
+
+- **PDF** copies the pages from the screen layout. Preview and export match.
+- **Book PDF** exports each chapter and joins the parts. Bookmarks are added
+  for the book and for every heading.
+- **Crop marks and bleed** sit outside the trim size. Turn the option off for
+  screen-only PDFs.
+- **Backup files** are plain JSON. Keep them with your manuscript copies.

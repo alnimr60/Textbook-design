@@ -1,5 +1,6 @@
 import {
   PDFArray,
+  PDFBool,
   PDFDict,
   PDFDocument,
   PDFFont,
@@ -2028,11 +2029,291 @@ export function addPdfOutlines(pdfDoc: PDFDocument, entries: PdfOutlineEntry[]):
   pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesRef);
 }
 
+/* -------------------------------------------------------------------------- */
+/* Accessibility: tagged PDF structure tree (headings, paragraphs, figures)    */
+/* -------------------------------------------------------------------------- */
+
+export type PdfStructTag =
+  | 'Document'
+  | 'P'
+  | 'H1'
+  | 'H2'
+  | 'H3'
+  | 'H4'
+  | 'H5'
+  | 'H6'
+  | 'Figure'
+  | 'Table'
+  | 'BlockQuote'
+  | 'Caption'
+  | 'L'
+  | 'TOC';
+
+export interface TaggedPdfBlock {
+  tag: PdfStructTag;
+  text?: string;
+  alt?: string;
+}
+
+export interface TaggedPdfPage {
+  page: PDFPage;
+  blocks: TaggedPdfBlock[];
+}
+
+/** Maps a preview block type to a PDF structure tag. */
+export function structTagForBlockType(type: string): PdfStructTag {
+  switch (type) {
+    case 'heading-1':
+      return 'H1';
+    case 'heading-2':
+      return 'H2';
+    case 'heading-3':
+      return 'H3';
+    case 'chapter-header':
+    case 'title-page':
+    case 'back-page':
+      return 'H1';
+    case 'table':
+      return 'Table';
+    case 'list-unordered':
+    case 'list-ordered':
+    case 'references':
+      return 'L';
+    case 'quote':
+    case 'pullquote':
+    case 'epigraph':
+      return 'BlockQuote';
+    case 'image':
+      return 'Figure';
+    case 'toc':
+      return 'TOC';
+    default:
+      return 'P';
+  }
+}
+
+/** Reads the semantic blocks of one rendered page for the structure tree. */
+export function collectSheetTags(sheet: HTMLElement): TaggedPdfBlock[] {
+  const out: TaggedPdfBlock[] = [];
+  const nodes = Array.from(sheet.querySelectorAll<HTMLElement>('[data-block-id]'));
+  for (const el of nodes) {
+    try {
+      if (el.closest('.no-print')) continue;
+      const type = el.getAttribute('data-block-type') || 'paragraph';
+      if (type === 'divider') continue;
+      const text = (el.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 2000);
+      const tag = structTagForBlockType(type);
+      if (tag === 'Figure') {
+        const img = el.querySelector('img');
+        out.push({ tag, alt: (img?.getAttribute('alt') || text || 'Image').slice(0, 500), text });
+        continue;
+      }
+      if (!text) continue;
+      out.push({ tag, text });
+    } catch {
+      // A block that cannot be read never stops the export
+    }
+  }
+  return out;
+}
+
+/**
+ * Adds a PDF structure tree and document language so screen readers can read
+ * the file: heading tags, paragraphs, tables, lists and figure alt text.
+ * The document catalog gets `/StructTreeRoot`, `/MarkInfo` and `/Lang`.
+ */
+export function addPdfStructureTags(
+  pdfDoc: PDFDocument,
+  pages: TaggedPdfPage[],
+  options?: { language?: string }
+): void {
+  const ctx = pdfDoc.context;
+  const taggedPages = pages.filter((entry) => entry.blocks.length > 0);
+  if (taggedPages.length === 0) return;
+
+  const rootRef = ctx.nextRef();
+  const docRef = ctx.nextRef();
+  const docKids = PDFArray.withContext(ctx);
+  const parentTreeNums = PDFArray.withContext(ctx);
+
+  for (const entry of taggedPages) {
+    const pageKids = PDFArray.withContext(ctx);
+    entry.blocks.forEach((block, mcid) => {
+      const ref = ctx.nextRef();
+      const dict = ctx.obj({}) as PDFDict;
+      dict.set(PDFName.of('Type'), PDFName.of('StructElem'));
+      dict.set(PDFName.of('S'), PDFName.of(block.tag));
+      dict.set(PDFName.of('P'), docRef);
+      dict.set(PDFName.of('Pg'), entry.page.ref);
+      dict.set(PDFName.of('K'), PDFNumber.of(mcid));
+      if (block.tag === 'Figure') {
+        dict.set(PDFName.of('Alt'), PDFHexString.fromText(block.alt || 'Image'));
+      }
+      ctx.assign(ref, dict);
+      pageKids.push(ref);
+      docKids.push(ref);
+
+      // Mark the content stream with the same MCID as the structure element.
+      try {
+        const props = ctx.obj({ MCID: mcid }) as PDFDict;
+        const operatorOf = PDFOperator.of as unknown as (op: string, args?: unknown[]) => PDFOperator;
+        entry.page.pushOperators(
+          operatorOf('BDC', [PDFName.of(block.tag), props]),
+          operatorOf('EMC')
+        );
+      } catch {
+        // Marked content is optional for readers; the tag stays in the tree.
+      }
+    });
+
+    const parentKey = taggedPages.indexOf(entry);
+    try {
+      entry.page.node.set(PDFName.of('StructParents'), PDFNumber.of(parentKey));
+      parentTreeNums.push(PDFNumber.of(parentKey));
+      parentTreeNums.push(ctx.register(pageKids));
+    } catch {
+      // Parent tree entries are optional for readers that use /K only.
+    }
+  }
+
+  const docDict = ctx.obj({}) as PDFDict;
+  docDict.set(PDFName.of('Type'), PDFName.of('StructElem'));
+  docDict.set(PDFName.of('S'), PDFName.of('Document'));
+  docDict.set(PDFName.of('P'), rootRef);
+  docDict.set(PDFName.of('K'), docKids);
+  ctx.assign(docRef, docDict);
+
+  const parentTree = ctx.obj({}) as PDFDict;
+  parentTree.set(PDFName.of('Nums'), parentTreeNums);
+  const parentTreeRef = ctx.register(parentTree);
+
+  const rootK = PDFArray.withContext(ctx);
+  rootK.push(docRef);
+  const rootDict = ctx.obj({}) as PDFDict;
+  rootDict.set(PDFName.of('Type'), PDFName.of('StructTreeRoot'));
+  rootDict.set(PDFName.of('K'), rootK);
+  rootDict.set(PDFName.of('ParentTree'), parentTreeRef);
+  rootDict.set(PDFName.of('ParentTreeNextKey'), PDFNumber.of(taggedPages.length));
+  ctx.assign(rootRef, rootDict);
+  pdfDoc.catalog.set(PDFName.of('StructTreeRoot'), rootRef);
+
+  const markInfo = ctx.obj({}) as PDFDict;
+  markInfo.set(PDFName.of('Marked'), PDFBool.True);
+  pdfDoc.catalog.set(PDFName.of('MarkInfo'), markInfo);
+  pdfDoc.catalog.set(PDFName.of('Lang'), PDFString.of(options?.language || 'en-US'));
+}
+
+/* -------------------------------------------------------------------------- */
+/* Print house: bleed area, crop marks and trim box                           */
+/* -------------------------------------------------------------------------- */
+
+export interface PrintHouseOptions {
+  cropMarks?: boolean;
+  /** Bleed size in millimetres (0-10). Default 3 mm. */
+  bleedMm?: number;
+}
+
+/**
+ * Sets the media, bleed and trim boxes for a print-ready page and draws
+ * crop marks at the four trim corners. The page content stays at the trim area.
+ */
+export function applyPrintMarks(
+  pages: PDFPage[],
+  trimWidthPt: number,
+  trimHeightPt: number,
+  options: PrintHouseOptions
+): void {
+  const bleedMm = Math.max(0, Math.min(10, options.bleedMm ?? 3));
+  const bleedPt = (bleedMm * 72) / 25.4;
+  const marks = Boolean(options.cropMarks);
+  if (bleedPt <= 0 && !marks) return;
+
+  for (const page of pages) {
+    page.setMediaBox(-bleedPt, -bleedPt, trimWidthPt + bleedPt * 2, trimHeightPt + bleedPt * 2);
+    page.setBleedBox(-bleedPt, -bleedPt, trimWidthPt + bleedPt * 2, trimHeightPt + bleedPt * 2);
+    page.setTrimBox(0, 0, trimWidthPt, trimHeightPt);
+    if (!marks || bleedPt <= 0) continue;
+
+    const gap = Math.min(1.5, bleedPt / 3);
+    const len = Math.max(1.5, bleedPt - gap - 1);
+    const corners = [
+      { x: 0, y: trimHeightPt, sx: -1, sy: 1 },
+      { x: trimWidthPt, y: trimHeightPt, sx: 1, sy: 1 },
+      { x: 0, y: 0, sx: -1, sy: -1 },
+      { x: trimWidthPt, y: 0, sx: 1, sy: -1 }
+    ];
+    for (const c of corners) {
+      try {
+        page.drawLine({
+          start: { x: c.x + c.sx * (gap + len), y: c.y },
+          end: { x: c.x + c.sx * gap, y: c.y },
+          thickness: 0.25,
+          color: rgb(0, 0, 0)
+        });
+        page.drawLine({
+          start: { x: c.x, y: c.y + c.sy * gap },
+          end: { x: c.x, y: c.y + c.sy * (gap + len) },
+          thickness: 0.25,
+          color: rgb(0, 0, 0)
+        });
+      } catch {
+        // A crop mark that cannot be drawn never stops the export
+      }
+    }
+  }
+}
+
+/**
+ * Writes the LaTeX source of each math element as invisible text, so the
+ * exported PDF keeps the TeX selectable and searchable while the eye sees
+ * the typeset math.
+ */
+function drawLatexSources(
+  page: PDFPage,
+  font: PDFFont,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number
+): void {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+  const nodes = Array.from(sheet.querySelectorAll<HTMLElement>('[data-latex]'));
+  for (const el of nodes) {
+    try {
+      if (el.closest('.no-print')) continue;
+      const source = (el.getAttribute('data-latex') || '')
+        .replace(/[^\x20-\x7E]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim()
+        .slice(0, 400);
+      if (!source) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      if (
+        rect.right < sheetRect.left ||
+        rect.left > sheetRect.right ||
+        rect.bottom < sheetRect.top ||
+        rect.top > sheetRect.bottom
+      ) {
+        continue;
+      }
+      const xPt = Math.max(0, (rect.left - sheetRect.left) * scaleX);
+      const yPt = pageHeightPt - (rect.top - sheetRect.top) * scaleY - 6;
+      page.drawText(source, { x: xPt, y: Math.max(0, yPt), size: 6, font, opacity: 0 });
+    } catch {
+      // A LaTeX text layer that fails never stops the export
+    }
+  }
+}
+
 export interface PdfExportOptions {
   /** Set to false to build the PDF without starting a browser download. */
   download?: boolean;
   /** Element id that holds the pages to export; defaults to the staging sheet. */
   containerId?: string;
+  /** Print-house sizes: bleed area and crop marks. */
+  printHouse?: PrintHouseOptions;
 }
 
 export async function downloadDirectPdf(
@@ -2095,6 +2376,12 @@ export async function downloadDirectPdf(
 
     const fontManager = new VectorFontManager(pdfDoc);
     const colorConv = new CssColorConverter();
+    let latexFont: PDFFont | null = null;
+    try {
+      latexFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
+    } catch {
+      latexFont = null;
+    }
 
     pdfDoc.setTitle(normalizeMetadataAscii(title) || 'Textbook Chapter');
     pdfDoc.setAuthor('Textbook Chapter Designer');
@@ -2106,6 +2393,7 @@ export async function downloadDirectPdf(
 
     const outlineEntries: PdfOutlineEntry[] = [];
     const anchorPages: PdfAnchorSheet[] = [];
+    const tagPages: TaggedPdfPage[] = [];
 
     for (let i = 0; i < totalPages; i++) {
       const sheet = sheets[i];
@@ -2153,6 +2441,20 @@ export async function downloadDirectPdf(
       // Layer 3: Visible pure vector TrueType typography anchored exactly to DOM word coordinates
       await drawVectorTextLayer(pdfDoc, page, fontManager, sheet, sheetRect, widthPt, heightPt, colorConv);
 
+      // Layer 3.5: Invisible LaTeX source text, selectable and searchable
+      if (latexFont) {
+        await drawVectorTextOrSvgSafe(async () =>
+          drawLatexSources(page, latexFont!, sheet, sheetRect, widthPt, heightPt)
+        );
+      }
+
+      // Collect structure tags (headings, paragraphs, figures) for this page
+      try {
+        tagPages.push({ page, blocks: collectSheetTags(sheet) });
+      } catch {
+        // Structure tags are optional
+      }
+
       // Collect PDF outline bookmarks for this page
       if (i === 0) {
         outlineEntries.push({ title: title || 'Chapter', level: 0, page, topPt: heightPt });
@@ -2180,6 +2482,23 @@ export async function downloadDirectPdf(
       // In-document links are optional; the PDF still exports without them.
     }
     addPdfOutlines(pdfDoc, outlineEntries);
+
+    try {
+      addPdfStructureTags(pdfDoc, tagPages, { language: 'en-US' });
+    } catch {
+      // Structure tags are optional; the PDF still exports without them.
+    }
+
+    if (
+      options?.printHouse &&
+      (options.printHouse.cropMarks || (options.printHouse.bleedMm ?? 0) > 0)
+    ) {
+      try {
+        applyPrintMarks(pdfDoc.getPages(), widthPt, heightPt, options.printHouse);
+      } catch {
+        // Print marks are optional; the PDF still exports without them.
+      }
+    }
 
     onProgress?.({
       currentPage: totalPages,

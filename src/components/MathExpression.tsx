@@ -15,6 +15,7 @@ export const MathExpression: React.FC<{
     <span
       role="math"
       aria-label={mathToPlainText(source)}
+      data-latex={source}
       className={`inline-flex items-center justify-center flex-wrap align-middle leading-normal ${className}`}
     >
       {renderNodes(nodes, borderColor, 'root')}

@@ -15,10 +15,19 @@ function collapseWhitespace(text: string): string {
   return (text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+function markdownImageLine(alt: string, src: string, caption: string): string {
+  const safeAlt = collapseWhitespace(alt).replace(/[\[\]]/g, ' ').trim();
+  const safeCaption = collapseWhitespace(caption).replace(/"/g, "'").trim();
+  const safeSrc = (src || '').trim();
+  if (!safeSrc) return '';
+  return `![${safeAlt}](${safeSrc}${safeCaption ? ` "${safeCaption}"` : ''})`;
+}
+
 function collectListLines(listEl: Element, depth: number, out: string[]): void {
   const ordered = listEl.tagName.toLowerCase() === 'ol';
   const items = Array.from(listEl.children).filter((el) => el.tagName.toLowerCase() === 'li');
-  let n = 0;
+  const startAttr = Number(listEl.getAttribute('start') || '1');
+  let n = ordered && Number.isFinite(startAttr) && startAttr > 0 ? startAttr - 1 : 0;
   for (const li of items) {
     n++;
     const clone = li.cloneNode(true) as Element;
@@ -108,6 +117,20 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
     }
 
     if (tag === 'p') {
+      const img = el.querySelector('img');
+      if (img) {
+        const line = markdownImageLine(
+          img.getAttribute('alt') || '',
+          img.getAttribute('src') || '',
+          ''
+        );
+        if (line) pushBlock(line);
+        const clone = el.cloneNode(true) as Element;
+        clone.querySelectorAll('img').forEach((node) => node.remove());
+        const rest = collapseWhitespace(clone.textContent || '');
+        if (rest) pushBlock(rest);
+        return;
+      }
       const text = collapseWhitespace(el.textContent || '');
       pushBlock(text);
       return;
@@ -116,7 +139,33 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
     if (tag === 'ul' || tag === 'ol') {
       const lines: string[] = [];
       collectListLines(el, 0, lines);
-      pushBlock(lines.join('\n'));
+      const listText = lines.join('\n');
+      if (listText) {
+        // List lines keep their own markers, numbers and indentation in the editor text.
+        pushBlock(listText);
+      }
+      return;
+    }
+
+    if (tag === 'figure') {
+      const img = el.querySelector('img');
+      const caption = collapseWhitespace(el.querySelector('figcaption')?.textContent || '');
+      const line = img
+        ? markdownImageLine(img.getAttribute('alt') || caption, img.getAttribute('src') || '', caption)
+        : '';
+      if (line) {
+        pushBlock(line);
+        return;
+      }
+    }
+
+    if (tag === 'img') {
+      const line = markdownImageLine(
+        el.getAttribute('alt') || '',
+        el.getAttribute('src') || '',
+        ''
+      );
+      if (line) pushBlock(line);
       return;
     }
 
@@ -139,7 +188,7 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
       return;
     }
 
-    if (tag === 'hr' || tag === 'br' || tag === 'img' || tag === 'script' || tag === 'style') {
+    if (tag === 'hr' || tag === 'br' || tag === 'script' || tag === 'style' || tag === 'figcaption') {
       return;
     }
 

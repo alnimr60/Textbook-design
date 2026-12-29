@@ -1,13 +1,45 @@
 import React, { useEffect } from 'react';
-import { CheckCircle2, AlertTriangle, FileText, X } from 'lucide-react';
-import type { ImportReport } from '../utils/importReport';
+import { CheckCircle2, AlertTriangle, FileText, X, Search } from 'lucide-react';
+import type { ImportReport, ImportReviewItem } from '../utils/importReport';
+import type { BlockTypeChoice } from '../types';
 
 interface ImportReportModalProps {
   report: ImportReport | null;
   onClose: () => void;
+  /** Scroll to a block on the page and select it. */
+  onJumpToBlock?: (blockId: string) => void;
+  /** Set a block's type with one click. */
+  onChangeBlockType?: (item: ImportReviewItem, choice: BlockTypeChoice) => void;
 }
 
-export const ImportReportModal: React.FC<ImportReportModalProps> = ({ report, onClose }) => {
+const TYPE_OPTIONS: Array<{ value: BlockTypeChoice; label: string }> = [
+  { value: 'paragraph', label: 'Paragraph' },
+  { value: 'heading-1', label: 'Heading 1' },
+  { value: 'heading-2', label: 'Heading 2' },
+  { value: 'heading-3', label: 'Heading 3' },
+  { value: 'quote', label: 'Quote' },
+  { value: 'equation', label: 'Equation' },
+  { value: 'callout:note', label: 'Note box' },
+  { value: 'callout:definition', label: 'Definition box' },
+  { value: 'callout:example', label: 'Example box' },
+  { value: 'callout:warning', label: 'Warning box' },
+  { value: 'callout:key-takeaway', label: 'Key takeaway box' }
+];
+
+function currentChoiceOf(item: ImportReviewItem): BlockTypeChoice {
+  if (item.currentType === 'callout') return 'callout:note';
+  if (item.currentType.startsWith('heading-') || item.currentType === 'quote' || item.currentType === 'equation') {
+    return item.currentType as BlockTypeChoice;
+  }
+  return 'paragraph';
+}
+
+export const ImportReportModal: React.FC<ImportReportModalProps> = ({
+  report,
+  onClose,
+  onJumpToBlock,
+  onChangeBlockType
+}) => {
   useEffect(() => {
     if (!report) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -61,6 +93,48 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({ report, on
             </div>
           ))}
         </div>
+
+        {report.review.length > 0 && (
+          <div className="mt-4" data-import-review>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                Needs review ({report.review.length})
+              </span>
+              <span className="text-[10px] text-neutral-500">Check the type, or pick a new one.</span>
+            </div>
+            <div className="max-h-56 overflow-y-auto rounded-xl border border-amber-200 bg-amber-50/40 divide-y divide-amber-100">
+              {report.review.map((item) => (
+                <div key={item.id} className="p-2.5 space-y-1.5" data-review-item>
+                  <div className="text-xs text-neutral-800 leading-snug break-words">“{item.text}”</div>
+                  <div className="text-[10px] text-amber-800 leading-snug">{item.reason}</div>
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      aria-label={`Block type for ${item.text}`}
+                      value={currentChoiceOf(item)}
+                      onChange={(e) => onChangeBlockType?.(item, e.target.value as BlockTypeChoice)}
+                      className="flex-1 min-w-0 h-8 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-800 px-2 cursor-pointer"
+                    >
+                      {TYPE_OPTIONS.map((option) => (
+                        <option key={option.value} value={option.value}>
+                          {option.label}
+                        </option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => onJumpToBlock?.(item.blockId)}
+                      className="h-8 px-2.5 inline-flex items-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer shrink-0"
+                      title="Show this block on the page"
+                    >
+                      <Search className="w-3 h-3" />
+                      Show
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         {report.warnings.length === 0 ? (
           <p className="mt-3 flex items-center gap-1.5 text-[11px] text-emerald-700">

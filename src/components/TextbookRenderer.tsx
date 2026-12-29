@@ -832,7 +832,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   // The chapter opener (badge, title, subtitle) shows on the first chapter page.
   // A title page or closing page before it does not take the opener.
   const openerPageNumber = useMemo(() => {
-    const opener = pages.find((page) => !page.blocks.some((b) => isStandalonePageBlock(b)));
+    const opener = pages.find((page) => !page.isBlank && !page.blocks.some((b) => isStandalonePageBlock(b)));
     return opener ? opener.pageNumber : 1;
   }, [pages]);
 
@@ -1204,6 +1204,32 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           ? `${margins.top}px ${margins.left}px ${margins.bottom}px ${margins.right}px`
           : pagePadding;
         const showOverflowWarning = Boolean(editing && !isStandalonePage && (page.overflowPx || 0) > 1);
+        const pageLabel = page.pageLabel ?? String(page.pageNumber);
+
+        // A blank page fills the gap so the next chapter starts on a right-hand page.
+        if (page.isBlank) {
+          return (
+            <div key={`blank-${page.pageNumber}`} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
+              <div
+                className="textbook-page-sheet bg-white rounded-sm shadow-xl shadow-black/10 border border-[#D4D4CC] print:shadow-none! print:border-none!"
+                data-blank-page
+                data-page-number={page.pageNumber}
+                aria-label="Blank page"
+                style={{
+                  ...cssVars,
+                  ...({ '--tb-page-bg': paperBg } as React.CSSProperties),
+                  width: `${dimensions.width}px`,
+                  minHeight: `${dimensions.height}px`,
+                  height: `${dimensions.height}px`,
+                  maxHeight: `${dimensions.height}px`,
+                  boxSizing: 'border-box',
+                  padding: pageSheetPadding,
+                  backgroundColor: paperBg
+                }}
+              />
+            </div>
+          );
+        }
 
         return (
           <div key={page.pageNumber} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
@@ -1261,7 +1287,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   </span>
                   {docStyle.header.showPageNumber && (
                     <span className="font-mono font-bold shrink-0 leading-normal">
-                      Page {page.pageNumber} of {totalPages}
+                      Page {pageLabel} of {totalPages}
                     </span>
                   )}
                 </div>
@@ -1459,7 +1485,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                     </span>
                   </div>
                   {docStyle.footer.showPageNumber && (
-                    <span className="font-mono font-bold shrink-0 leading-normal">{page.pageNumber}</span>
+                    <span className="font-mono font-bold shrink-0 leading-normal">{page.pageLabel ?? page.pageNumber}</span>
                   )}
                 </div>
               );
@@ -1542,11 +1568,17 @@ function renderRichText(
   // Sanitize inline LaTeX units, math symbols, unescaped backslashes and source tags
   const cleanInput = sanitizeInlineText(text);
 
-  // Splits text by tokens: markdown links [label](url), **bold**, *italic*, `code`, ==mark==, citations [1] or [1, 2] or 【1†source】
-  const tokens = cleanInput.split(/(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\*\*.*?\*\*|\*.*?\*|`.*?`|==.*?==|\[\^?\d+(?:[,\-–\s]+\d+)*\]|【\d+(?::\d+)?†source】|\[citation needed\])/g);
+  // Splits text by tokens: markdown links [label](url), inline math $...$, **bold**, *italic*, `code`, ==mark==, citations [1] or [1, 2] or 【1†source】
+  const tokens = cleanInput.split(/(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)|\$[^$\n]{1,200}\$|\*\*.*?\*\*|\*.*?\*|`.*?`|==.*?==|\[\^?\d+(?:[,\-–\s]+\d+)*\]|【\d+(?::\d+)?†source】|\[citation needed\])/g);
 
-  return tokens.map((part, i) => {
-    if (!part) return null;
+  return tokens.flatMap((part, i) => {
+    if (!part) return [];
+
+    // Inline math: $x^2 + y^2 = r^2$
+    const inlineMath = part.match(/^\$([^$\n]+)\$$/);
+    if (inlineMath && /[A-Za-z0-9\\^_{}]/.test(inlineMath[1]) && !/^\s|\s$/.test(inlineMath[1])) {
+      return [<MathExpression key={i} source={inlineMath[1]} className="mx-0.5 align-baseline" />];
+    }
 
     // Markdown link [label](https://...)
     const mdLinkMatch = part.match(/^\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)$/);

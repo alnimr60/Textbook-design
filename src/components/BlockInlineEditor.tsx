@@ -76,6 +76,7 @@ interface FieldEditorProps {
   singleLine?: boolean;
   placeholder?: string;
   ariaLabel?: string;
+  formatToolbar?: boolean;
 }
 
 /** Full-width text field with the editor bar; commits on blur. */
@@ -88,7 +89,8 @@ const TextFieldEditor: React.FC<FieldEditorProps> = ({
   as,
   singleLine,
   placeholder,
-  ariaLabel
+  ariaLabel,
+  formatToolbar
 }) => (
   <EditableText
     value={value}
@@ -100,6 +102,7 @@ const TextFieldEditor: React.FC<FieldEditorProps> = ({
     singleLine={singleLine}
     placeholder={placeholder}
     ariaLabel={ariaLabel}
+    formatToolbar={formatToolbar ?? true}
   />
 );
 

@@ -31,7 +31,31 @@ const SYMBOLS: Record<string, string> = {
 };
 
 /** Commands whose braced content stays as normal text (upright words). */
-const WORD_COMMANDS = new Set(['text', 'mathrm', 'mathbf', 'textbf', 'textit', 'mathit', 'operatorname', 'boxed']);
+const WORD_COMMANDS = new Set([
+  'text', 'mathrm', 'mathbf', 'textbf', 'textit', 'mathit', 'operatorname', 'boxed',
+  'mathbb', 'mathcal', 'mathfrak', 'mathsf', 'mathtt', 'boldsymbol'
+]);
+
+/** Function names and operators that print upright. */
+const FUNCTION_COMMANDS = new Set([
+  'sin', 'cos', 'tan', 'cot', 'sec', 'csc', 'arcsin', 'arccos', 'arctan',
+  'sinh', 'cosh', 'tanh', 'log', 'ln', 'lg', 'exp', 'lim', 'max', 'min', 'sup', 'inf',
+  'det', 'gcd', 'deg', 'dim', 'ker', 'arg', 'mod'
+]);
+
+/** Accent commands: a combining mark goes after the body. */
+const ACCENT_COMMANDS: Record<string, string> = {
+  vec: '\u20d7',
+  hat: '\u0302',
+  bar: '\u0304',
+  overline: '\u0305',
+  dot: '\u0307',
+  ddot: '\u0308',
+  tilde: '\u0303'
+};
+
+/** Commands that change size or style but print nothing. */
+const SILENT_COMMANDS = new Set(['displaystyle', 'textstyle', 'limits', 'nolimits', 'big', 'Big', 'bigg', 'Bigg']);
 
 /** Space commands. */
 const SPACE_COMMANDS = new Set(['quad', 'qquad', ' ', ',', ';', ':', '!']);
@@ -171,6 +195,20 @@ export function parseMath(source: string): MathNode[] {
           nodes.push({ type: 'sqrt', body: parseArg() });
           continue;
         }
+        if (FUNCTION_COMMANDS.has(cmd)) {
+          text += cmd;
+          continue;
+        }
+        if (ACCENT_COMMANDS[cmd]) {
+          skipSpaces();
+          const inner = parseArg();
+          nodes.push({ type: 'row', children: inner });
+          nodes.push({ type: 'text', value: ACCENT_COMMANDS[cmd] });
+          continue;
+        }
+        if (SILENT_COMMANDS.has(cmd)) {
+          continue;
+        }
         if (cmd === 'left' || cmd === 'right') {
           // Drop the sizing command, keep the delimiter that follows.
           skipSpaces();
@@ -215,6 +253,47 @@ export function parseMath(source: string): MathNode[] {
   };
 
   return parseSeq(false);
+}
+
+export interface InlineMathPart {
+  type: 'text' | 'math';
+  value: string;
+}
+
+/**
+ * Splits paragraph text into plain text and inline `$...$` math parts.
+ * A single `$` pair with no line break and no space just inside the dollars is math.
+ * Display math `$$...$$` and prices such as `$5 and $6` stay as text.
+ */
+export function splitInlineMath(text: string): InlineMathPart[] {
+  const src = text || '';
+  const parts: InlineMathPart[] = [];
+  let last = 0;
+  let i = 0;
+  while (i < src.length) {
+    if (src[i] === '$' && src[i + 1] !== '$' && src[i - 1] !== '$') {
+      const close = src.indexOf('$', i + 1);
+      if (close > i + 1) {
+        const inner = src.slice(i + 1, close);
+        const isMath = !/[\n]/.test(inner) && !/^\s|\s$/.test(inner) && /[A-Za-z0-9\\^_{}]/.test(inner);
+        if (isMath) {
+          if (i > last) parts.push({ type: 'text', value: src.slice(last, i) });
+          parts.push({ type: 'math', value: inner });
+          i = close + 1;
+          last = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  if (last < src.length) parts.push({ type: 'text', value: src.slice(last) });
+  return parts;
+}
+
+/** The LaTeX source of a math string, without outer `$` delimiters. */
+export function toLatexSource(source: string): string {
+  return stripMathDelimiters(source);
 }
 
 /** Plain reading of an equation, used for screen readers and tests. */

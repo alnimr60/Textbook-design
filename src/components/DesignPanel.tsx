@@ -1621,6 +1621,32 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 />
               </div>
             </div>
+            {selectedBlock.type === 'image' && onUpdateSelectedBlock && (
+              <div className="space-y-1.5 pt-1.5 border-t border-sky-100" data-image-fields>
+                <label className="block">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Alt text</span>
+                  <input
+                    type="text"
+                    value={selectedBlock.imageAlt || ''}
+                    onChange={(e) => onUpdateSelectedBlock({ imageAlt: e.target.value })}
+                    placeholder="Describe the image for screen readers"
+                    aria-label="Image alt text"
+                    className="mt-1 w-full h-8 rounded-lg border border-neutral-200 bg-white px-2 text-xs text-neutral-900 outline-none focus:border-neutral-500"
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Caption</span>
+                  <input
+                    type="text"
+                    value={selectedBlock.imageCaption || ''}
+                    onChange={(e) => onUpdateSelectedBlock({ imageCaption: e.target.value })}
+                    placeholder="Text shown under the image"
+                    aria-label="Image caption"
+                    className="mt-1 w-full h-8 rounded-lg border border-neutral-200 bg-white px-2 text-xs text-neutral-900 outline-none focus:border-neutral-500"
+                  />
+                </label>
+              </div>
+            )}
             {onUpdateSelectedBlock && (
               <div className="space-y-1.5 pt-1.5 border-t border-sky-100" data-block-page-controls>
                 <ToggleRow
@@ -1938,6 +1964,27 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   hint="Swaps the left and right margins and running bars on left-hand pages, as in a bound book."
                   checked={Boolean(config.mirrorMargins)}
                   onChange={(v) => handleUpdate({ mirrorMargins: v })}
+                />
+                <ToggleRow
+                  label="Start each chapter on a right-hand page"
+                  hint="The book PDF adds a blank page when a chapter would start on a left-hand page."
+                  checked={Boolean(config.chapterStartsRecto)}
+                  onChange={(v) => handleUpdate({ chapterStartsRecto: v })}
+                />
+                <ToggleRow
+                  label="Roman numerals on front matter"
+                  hint="Title page and table of contents pages show i, ii, iii. The chapter text starts again at 1."
+                  checked={Boolean(config.frontMatterRoman)}
+                  onChange={(v) => handleUpdate({ frontMatterRoman: v })}
+                />
+              </Section>
+
+              <Section title="Print House">
+                <ToggleRow
+                  label="Crop marks and bleed"
+                  hint="Adds a bleed area around the trim size with crop marks, and sets the trim box for the printer."
+                  checked={Boolean(config.printCropMarks)}
+                  onChange={(v) => handleUpdate({ printCropMarks: v, printBleedMm: v ? config.printBleedMm ?? 3 : undefined })}
                 />
               </Section>
 

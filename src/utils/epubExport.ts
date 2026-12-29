@@ -149,7 +149,7 @@ function blockToXhtml(
       return `<blockquote class="pullquote">${paragraphsFromText(block.rawText || '', referenceNumbers)}</blockquote>`;
     case 'equation':
     case 'formula-card':
-      return `<pre class="equation">${escapeXml(block.formulaNotation || block.rawText || '')}</pre>${
+      return `<pre class="equation" data-latex="${escapeXml(block.formulaNotation || block.rawText || '')}">${escapeXml(block.formulaNotation || block.rawText || '')}</pre>${
         block.rawText && block.rawText !== block.formulaNotation
           ? `<p>${inline(block.rawText)}</p>`
           : ''

@@ -16,10 +16,16 @@ export interface BookPdfProgress {
  * Joins chapter PDFs into one book PDF, in order, and adds one bookmark
  * per chapter at its first page.
  */
+export interface MergeBookOptions {
+  /** Add a blank page when a chapter would start on a left-hand (even) page. */
+  chapterStartsRecto?: boolean;
+}
+
 export async function mergeChapterPdfs(
   chapters: BookPdfChapterInput[],
   bookTitle: string,
-  onProgress?: (progress: BookPdfProgress) => void
+  onProgress?: (progress: BookPdfProgress) => void,
+  options?: MergeBookOptions
 ): Promise<PdfExportResult> {
   if (chapters.length === 0) {
     throw new Error('No chapters to merge.');
@@ -43,6 +49,13 @@ export async function mergeChapterPdfs(
     if (pages.length === 0) continue;
 
     const firstPage = pages[0];
+    // Recto rule: page 1 is on the right. When the book stops on a right-hand
+    // page, add one blank page so the next chapter starts on a right-hand page too.
+    if (options?.chapterStartsRecto && i > 0 && totalPages % 2 === 1) {
+      const { width, height } = firstPage.getSize();
+      merged.addPage([width, height]);
+      totalPages += 1;
+    }
     for (const page of pages) merged.addPage(page);
     totalPages += pages.length;
 
