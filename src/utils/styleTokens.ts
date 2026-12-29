@@ -120,6 +120,8 @@ export interface ResolvedRunningBar {
   color: string;
   borderColor: string;
   showPageNumber: boolean;
+  /** Fixed bar height in design pixels. 0 means auto height. */
+  height: number;
   /** Running header: custom label replacing the automatic chapter label. */
   text: string;
   /** Running footer: custom centre note replacing "Textbook Edition". */
@@ -183,6 +185,10 @@ function resolveRunningBar(
     color: override?.color || '#737373',
     borderColor: override?.borderColor || theme.borderColor,
     showPageNumber: override?.showPageNumber ?? true,
+    height:
+      typeof override?.height === 'number' && Number.isFinite(override.height)
+        ? Math.min(160, Math.max(0, Math.round(override.height)))
+        : 0,
     text: override?.text?.trim() || '',
     note: override?.note?.trim() || ''
   };

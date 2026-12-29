@@ -608,6 +608,26 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
       continue;
     }
 
+    // Check for a standalone image (Markdown `![alt](src "caption")` or an HTML <img> tag)
+    const mdImage = trimmed.match(/^!\[([^\]]*)\]\(\s*([^)\s]+)(?:\s+["']([^"']*)["'])?\s*\)$/);
+    const htmlImage = trimmed.match(/^<img\b[^>]*\bsrc=["']([^"']+)["'][^>]*>$/i);
+    if (mdImage || htmlImage) {
+      const src = mdImage ? mdImage[2] : htmlImage![1];
+      const htmlAltMatch = htmlImage ? trimmed.match(/\balt=["']([^"']*)["']/i) : null;
+      const alt = mdImage ? mdImage[1] : htmlAltMatch ? htmlAltMatch[1] : '';
+      const caption = mdImage ? (mdImage[3] || mdImage[1] || '') : alt;
+      blocks.push({
+        id: `blk-${blockCounter++}`,
+        type: 'image',
+        rawText: alt || caption || 'Image',
+        imageSrc: src,
+        imageAlt: alt,
+        imageCaption: caption || undefined
+      });
+      lineIndex++;
+      continue;
+    }
+
     // Check for Epigraph / Blockquote
     if (trimmed.startsWith('>')) {
       const quoteLines: string[] = [];

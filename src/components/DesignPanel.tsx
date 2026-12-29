@@ -76,6 +76,7 @@ import {
 } from '../utils/quickSets';
 import { createDefaultConfig } from '../utils/chapterStorage';
 import { resolveLayoutSettings } from '../utils/layoutRules';
+import { STARTER_LOOKS, type StarterLook } from '../utils/starterLooks';
 
 export type DesignTab = 'theme' | 'page' | 'text' | 'headings' | 'boxes' | 'header';
 
@@ -88,6 +89,8 @@ export interface DesignPanelProps {
   selectedBlock?: ParsedBlock | null;
   onApplySelectedType?: (choice: BlockTypeChoice) => void;
   onClearSelection?: () => void;
+  /** Page-break flags for the selected block (new page before it, keep with next). */
+  onUpdateSelectedBlock?: (patch: Partial<ParsedBlock>) => void;
 }
 
 const THEME_DEFAULTS: Record<TextbookTheme, { fontFamily: TextbookConfig['fontFamily']; paperTone: PaperTone }> = {
@@ -934,7 +937,8 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   onActiveTabChange,
   selectedBlock,
   onApplySelectedType,
-  onClearSelection
+  onClearSelection,
+  onUpdateSelectedBlock
 }) => {
   const [presets, setPresets] = useState<SavedStylePreset[]>([]);
   const [presetName, setPresetName] = useState('');
@@ -1206,6 +1210,13 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
     persistQuickSets({ sets: quickSets, activeId: null });
   };
 
+  const handleApplyStarterLook = (look: StarterLook) => {
+    // A starter look is a whole design. Copy it so later edits never touch the starter.
+    const copy = JSON.parse(JSON.stringify(look.config)) as TextbookConfig;
+    onChangeConfig(copy);
+    persistQuickSets({ sets: quickSets, activeId: null });
+  };
+
   const handleUpdateQuickSet = (set: QuickSet) => {
     const updated: QuickSet = {
       ...set,
@@ -1375,6 +1386,33 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             </p>
           )}
 
+          <div className="pt-2 border-t border-neutral-200/70" data-starter-looks>
+            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+              Starter looks
+            </span>
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {STARTER_LOOKS.map((look) => {
+                const active = isSameLook(config, look.config);
+                return (
+                  <button
+                    key={look.id}
+                    type="button"
+                    data-starter-look={look.name}
+                    onClick={() => handleApplyStarterLook(look)}
+                    title={look.description}
+                    className={quickSetPillClass(active)}
+                  >
+                    <span className="truncate">{look.name}</span>
+                    {active && <Check className="w-3 h-3 shrink-0" />}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
+              A starter look sets the whole design. You can change any part after you apply it.
+            </p>
+          </div>
+
           {activeSet && (
             <div
               className="rounded-xl border border-neutral-200 bg-white p-2"
@@ -1507,6 +1545,22 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 />
               </div>
             </div>
+            {onUpdateSelectedBlock && (
+              <div className="space-y-1.5 pt-1.5 border-t border-sky-100" data-block-page-controls>
+                <ToggleRow
+                  label="Start on a new page"
+                  hint="The preview shows the new page at once, and the PDF follows it."
+                  checked={Boolean(selectedBlock.pageBreakBefore)}
+                  onChange={(v) => onUpdateSelectedBlock({ pageBreakBefore: v || undefined })}
+                />
+                <ToggleRow
+                  label="Keep with next block"
+                  hint="Moves this block down if the start of the next block does not fit."
+                  checked={Boolean(selectedBlock.keepWithNext)}
+                  onChange={(v) => onUpdateSelectedBlock({ keepWithNext: v || undefined })}
+                />
+              </div>
+            )}
             <p className="text-[10px] text-neutral-500 leading-snug">{selectedScopeHint}</p>
           </div>
         )}
@@ -1883,9 +1937,33 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       checked={layoutSettings.splitTrees}
                       onChange={(v) => updateLayout({ splitTrees: v })}
                     />
+                    <ToggleRow
+                      label="Split long boxes"
+                      hint="Lets a box or quote continue on the next page."
+                      checked={layoutSettings.splitBoxes}
+                      onChange={(v) => updateLayout({ splitBoxes: v })}
+                    />
+                    <ToggleRow
+                      label="Split long tables"
+                      hint="Lets a table continue on the next page and repeats the header row."
+                      checked={layoutSettings.splitTables}
+                      onChange={(v) => updateLayout({ splitTables: v })}
+                    />
+                    <ToggleRow
+                      label="Split long questions"
+                      hint="Lets question options or matching items continue on the next page."
+                      checked={layoutSettings.splitQuestions}
+                      onChange={(v) => updateLayout({ splitQuestions: v })}
+                    />
+                    <ToggleRow
+                      label="Split long cards"
+                      hint="Lets a stat, step or formula card continue on the next page."
+                      checked={layoutSettings.splitCards}
+                      onChange={(v) => updateLayout({ splitCards: v })}
+                    />
                   </div>
                   <p className="text-[10px] text-neutral-400">
-                    Boxes, tables, questions and cards always stay on one page. If one does not fit, it moves to the next page.
+                    Turn a split rule off to keep that block on one page. If it does not fit, it moves to the next page. To force a new page before one block, select it and use “Start on a new page”.
                   </p>
                 </div>
               </Section>
@@ -2263,6 +2341,20 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   />
                   <div className="grid grid-cols-2 gap-2">
                     <NumberField
+                      label="Header height"
+                      value={resolved.header.height}
+                      min={0}
+                      max={120}
+                      step={1}
+                      unit="px"
+                      onChange={(v) => updateRunningBar('header', { height: v > 0 ? v : undefined })}
+                    />
+                    <p className="text-[10px] text-neutral-400 self-end pb-2">
+                      0 = automatic height. A larger height adds blank space under the header.
+                    </p>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <NumberField
                       label="Header size"
                       value={resolved.header.fontSize}
                       min={7}
@@ -2310,6 +2402,20 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     placeholder="Footer centre note (blank = Textbook Edition)"
                     className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
                   />
+                  <div className="grid grid-cols-2 gap-2">
+                    <NumberField
+                      label="Footer height"
+                      value={resolved.footer.height}
+                      min={0}
+                      max={120}
+                      step={1}
+                      unit="px"
+                      onChange={(v) => updateRunningBar('footer', { height: v > 0 ? v : undefined })}
+                    />
+                    <p className="text-[10px] text-neutral-400 self-end pb-2">
+                      0 = automatic height. A larger height adds blank space above the footer.
+                    </p>
+                  </div>
                   <div className="grid grid-cols-2 gap-2">
                     <NumberField
                       label="Footer size"

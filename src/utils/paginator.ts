@@ -1,4 +1,4 @@
-import { ParsedBlock, TextbookConfig, NestedListItem, FlowChartNode } from '../types';
+import { ParsedBlock, TextbookConfig, NestedListItem, FlowChartNode, LayoutSettings } from '../types';
 import { getPageDimensionsPx } from './pageSizes';
 import { resolvePageMarginsPx } from './styleTokens';
 import { resolveLayoutSettings } from './layoutRules';
@@ -252,6 +252,9 @@ export function estimateBlockHeight(
 
     case 'footnote':
       return 28;
+
+    case 'image':
+      return 240;
 
     default:
       return 28;
@@ -597,6 +600,458 @@ function getMinFollowUpHeight(
   return Math.min(nextHeight, 120);
 }
 
+/**
+ * Splits a text value at a word boundary using measured or estimated height.
+ * The two parts together hold every word of the original text.
+ */
+function trySplitTextBlock(
+  block: ParsedBlock,
+  text: string,
+  makePartBlocks: (firstText: string, secondText: string) => { part1: ParsedBlock; part2: ParsedBlock },
+  makeCandidate: (candidateText: string) => ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics: MeasuredLayoutMetrics | undefined,
+  marginPx: number
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  const fullText = (text || '').trim();
+  if (fullText.length < 40) return null;
+  const words = fullText.split(/(\s+)/);
+  if (words.length < 6) return null;
+
+  const measuredFull = measuredMetrics?.blockHeights?.[block.id];
+  const hasMeasured =
+    block.measuredHeightOverride !== undefined || (measuredFull !== undefined && measuredFull > 0);
+  const fullHeight = hasMeasured
+    ? getBlockHeight(block, isTwoColumn, fontSize, measuredMetrics)
+    : undefined;
+  const budget = hasMeasured ? Math.max(20, availableHeight - 8) : availableHeight;
+
+  let bestIndex = -1;
+  let acc = '';
+  for (let w = 0; w < words.length; w++) {
+    const candidate = acc + words[w];
+    const trimmed = candidate.trim();
+    let h: number;
+    if (fullHeight !== undefined) {
+      const ratio = trimmed.length / Math.max(1, fullText.length);
+      h = marginPx + Math.max(0, fullHeight - marginPx) * ratio;
+    } else {
+      h = estimateBlockHeight(makeCandidate(trimmed), isTwoColumn, fontSize);
+    }
+    if (h <= budget) {
+      acc = candidate;
+      if (words[w].trim() !== '') bestIndex = w;
+    } else {
+      break;
+    }
+  }
+
+  if (bestIndex < 0) return null;
+  const firstText = words.slice(0, bestIndex + 1).join('').trim();
+  const secondText = words.slice(bestIndex + 1).join('').trim();
+  if (firstText.length < 20 || secondText.length < 15) return null;
+
+  const parts = makePartBlocks(firstText, secondText);
+  if (fullHeight !== undefined) {
+    const ratio1 = firstText.length / Math.max(1, fullText.length);
+    const ratio2 = secondText.length / Math.max(1, fullText.length);
+    parts.part1.measuredHeightOverride = marginPx + Math.max(0, fullHeight - marginPx) * ratio1;
+    parts.part2.measuredHeightOverride = marginPx + Math.max(0, fullHeight - marginPx) * ratio2;
+  }
+  return parts;
+}
+
+/** Splits a long box (callout or quote) into two parts. */
+function trySplitBox(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics?: MeasuredLayoutMetrics
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  if (block.type !== 'callout' && block.type !== 'quote') return null;
+  const sourceId = block.sourceId || block.id;
+  const make = (t: string): ParsedBlock => ({ ...block, rawText: t, sourceId });
+  return trySplitTextBlock(
+    block,
+    block.rawText,
+    (a, b) => ({
+      part1: { ...make(a), id: `${block.id || 'box'}-a` },
+      part2: { ...make(b), id: `${block.id || 'box'}-b` }
+    }),
+    make,
+    availableHeight,
+    isTwoColumn,
+    fontSize,
+    measuredMetrics,
+    block.type === 'quote' ? 36 : 48
+  );
+}
+
+/** Splits a long card (stat, step, formula) into two parts. */
+function trySplitCard(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics?: MeasuredLayoutMetrics
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  const sourceId = block.sourceId || block.id;
+  if (block.type === 'stat-callout') {
+    const text = block.statLabel || block.rawText || '';
+    const make = (t: string): ParsedBlock => ({ ...block, statLabel: t, rawText: t, sourceId });
+    return trySplitTextBlock(
+      block,
+      text,
+      (a, b) => ({
+        part1: { ...make(a), id: `${block.id || 'stat'}-a` },
+        part2: { ...make(b), id: `${block.id || 'stat'}-b` }
+      }),
+      make,
+      availableHeight,
+      isTwoColumn,
+      fontSize,
+      measuredMetrics,
+      68
+    );
+  }
+  if (block.type === 'step-milestone') {
+    const make = (t: string): ParsedBlock => ({ ...block, rawText: t, sourceId });
+    return trySplitTextBlock(
+      block,
+      block.rawText,
+      (a, b) => ({
+        part1: { ...make(a), id: `${block.id || 'step'}-a` },
+        part2: { ...make(b), id: `${block.id || 'step'}-b` }
+      }),
+      make,
+      availableHeight,
+      isTwoColumn,
+      fontSize,
+      measuredMetrics,
+      48
+    );
+  }
+  if (block.type === 'formula-card') {
+    if (block.subtitle === 'compact') return null;
+    if (!block.rawText || block.rawText === block.formulaNotation) return null;
+    const make = (t: string): ParsedBlock => ({ ...block, rawText: t, sourceId });
+    return trySplitTextBlock(
+      block,
+      block.rawText,
+      (a, b) => ({
+        part1: { ...make(a), id: `${block.id || 'formula'}-a` },
+        part2: { ...make(b), id: `${block.id || 'formula'}-b` }
+      }),
+      make,
+      availableHeight,
+      isTwoColumn,
+      fontSize,
+      measuredMetrics,
+      76
+    );
+  }
+  return null;
+}
+
+/** Splits a long question into two parts: options or items continue on the next page. */
+function trySplitQuestion(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics?: MeasuredLayoutMetrics
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  const sourceId = block.sourceId || block.id;
+
+  if (block.type === 'question-open') {
+    const text = block.questionText || block.rawText || '';
+    const make = (t: string): ParsedBlock => ({ ...block, questionText: t, rawText: t, sourceId });
+    return trySplitTextBlock(
+      block,
+      text,
+      (a, b) => ({
+        // The answer hint stays with the start of the question, never on the continued part.
+        part1: { ...make(a), id: `${block.id || 'open'}-a` },
+        part2: {
+          ...make(b),
+          id: `${block.id || 'open'}-b`,
+          questionNumber: `${block.questionNumber || 'Question'} (continued)`,
+          hintOrAnswer: undefined
+        }
+      }),
+      make,
+      availableHeight,
+      isTwoColumn,
+      fontSize,
+      measuredMetrics,
+      46
+    );
+  }
+
+  const hasMeasured =
+    block.measuredHeightOverride !== undefined ||
+    (measuredMetrics?.blockHeights?.[block.id] !== undefined && measuredMetrics.blockHeights[block.id] > 0);
+  const fullHeight = hasMeasured
+    ? getBlockHeight(block, isTwoColumn, fontSize, measuredMetrics)
+    : undefined;
+  const baseEstimate = estimateBlockHeight(block, isTwoColumn, fontSize);
+  const scale = fullHeight !== undefined && baseEstimate > 0 ? fullHeight / baseEstimate : 1;
+  const budget = Math.max(20, availableHeight - 8);
+
+  if (block.type === 'question-mcq') {
+    const options = block.options || [];
+    if (options.length < 2) return null;
+    let splitIndex = -1;
+    for (let i = 1; i < options.length; i++) {
+      const candidate: ParsedBlock = {
+        ...block,
+        options: options.slice(0, i),
+        correctAnswer: undefined,
+        explanation: undefined
+      };
+      const h = estimateBlockHeight(candidate, isTwoColumn, fontSize) * scale;
+      if (h <= budget) splitIndex = i;
+      else break;
+    }
+    if (splitIndex < 1 || splitIndex >= options.length) return null;
+    return {
+      part1: {
+        ...block,
+        id: `${block.id || 'mcq'}-a`,
+        sourceId,
+        options: options.slice(0, splitIndex),
+        correctAnswer: undefined,
+        explanation: undefined
+      },
+      part2: {
+        ...block,
+        id: `${block.id || 'mcq'}-b`,
+        sourceId,
+        questionText: '',
+        rawText: '',
+        questionNumber: `${block.questionNumber || 'MCQ'} (continued)`,
+        options: options.slice(splitIndex)
+      }
+    };
+  }
+
+  if (block.type === 'question-matching') {
+    const data = block.matchingData;
+    if (!data) return null;
+    const left = data.leftItems || [];
+    const right = data.rightItems || [];
+    if (left.length < 2 || right.length < 2) return null;
+    const solutions = data.solutions || [];
+    const solutionByLeft = new Map(solutions.map((s) => [s.leftId, s.rightId]));
+
+    // Left items split in list order. The right items that pair with them (by the answer key)
+    // move to the same page, so every pair stays whole. Without an answer key, keep column order.
+    const partition = (count: number) => {
+      const firstLeft = left.slice(0, count);
+      const firstRightIds = new Set(
+        firstLeft
+          .map((item) => solutionByLeft.get(item.id))
+          .filter((id): id is string => Boolean(id))
+      );
+      if (firstRightIds.size > 0) {
+        return {
+          firstLeft,
+          restLeft: left.slice(count),
+          firstRight: right.filter((item) => firstRightIds.has(item.id)),
+          restRight: right.filter((item) => !firstRightIds.has(item.id))
+        };
+      }
+      return {
+        firstLeft,
+        restLeft: left.slice(count),
+        firstRight: right.slice(0, count),
+        restRight: right.slice(count)
+      };
+    };
+
+    let splitIndex = -1;
+    for (let i = 1; i < left.length; i++) {
+      const part = partition(i);
+      const candidate: ParsedBlock = {
+        ...block,
+        matchingData: {
+          ...data,
+          leftItems: part.firstLeft,
+          rightItems: part.firstRight,
+          explanation: undefined
+        }
+      };
+      const h = estimateBlockHeight(candidate, isTwoColumn, fontSize) * scale;
+      if (h <= budget) splitIndex = i;
+      else break;
+    }
+    if (splitIndex < 1) return null;
+    const { firstLeft, restLeft, firstRight, restRight } = partition(splitIndex);
+    const firstIds = new Set(firstLeft.map((item) => item.id));
+    return {
+      part1: {
+        ...block,
+        id: `${block.id || 'match'}-a`,
+        sourceId,
+        matchingData: {
+          ...data,
+          leftItems: firstLeft,
+          rightItems: firstRight,
+          solutions: solutions.filter((s) => firstIds.has(s.leftId)),
+          explanation: undefined
+        }
+      },
+      part2: {
+        ...block,
+        id: `${block.id || 'match'}-b`,
+        sourceId,
+        matchingData: {
+          ...data,
+          title: data.title ? `${data.title} (continued)` : undefined,
+          instruction: undefined,
+          leftItems: restLeft,
+          rightItems: restRight,
+          solutions: solutions.filter((s) => !firstIds.has(s.leftId))
+        }
+      }
+    };
+  }
+
+  return null;
+}
+
+/** Splits a long table across pages and repeats the header row on the next page. */
+function trySplitTable(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics?: MeasuredLayoutMetrics
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  const data = block.tableData;
+  const rows = data?.rows || [];
+  if (!data || rows.length < 2) return null;
+
+  const hasMeasured =
+    block.measuredHeightOverride !== undefined ||
+    (measuredMetrics?.blockHeights?.[block.id] !== undefined && measuredMetrics.blockHeights[block.id] > 0);
+  const fullHeight = hasMeasured
+    ? getBlockHeight(block, isTwoColumn, fontSize, measuredMetrics)
+    : undefined;
+  const baseEstimate = estimateBlockHeight(block, isTwoColumn, fontSize);
+  const scale = fullHeight !== undefined && baseEstimate > 0 ? fullHeight / baseEstimate : 1;
+  const budget = Math.max(20, availableHeight - 8);
+
+  let splitIndex = -1;
+  for (let i = 1; i < rows.length; i++) {
+    const candidate: ParsedBlock = {
+      ...block,
+      tableData: { ...data, rows: rows.slice(0, i) }
+    };
+    const h = estimateBlockHeight(candidate, isTwoColumn, fontSize) * scale;
+    if (h <= budget) splitIndex = i;
+    else break;
+  }
+  if (splitIndex < 1 || splitIndex >= rows.length) return null;
+
+  const sourceId = block.sourceId || block.id;
+  const caption = data.caption || block.title;
+  return {
+    part1: {
+      ...block,
+      id: `${block.id || 'table'}-a`,
+      sourceId,
+      tableData: { ...data, rows: rows.slice(0, splitIndex) }
+    },
+    part2: {
+      ...block,
+      id: `${block.id || 'table'}-b`,
+      sourceId,
+      title: block.title ? `${block.title} (continued)` : block.title,
+      tableData: {
+        ...data,
+        caption: caption ? `${caption.replace(/\s*\(continued\)$/i, '')} (continued)` : caption,
+        rows: rows.slice(splitIndex)
+      }
+    }
+  };
+}
+
+/** Uses the layout rules the user set in the Page tab to split one block that does not fit. */
+function splitBlockOnce(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics: MeasuredLayoutMetrics | undefined,
+  layoutSettings: LayoutSettings
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  if (block.type === 'hierarchy-tree' && layoutSettings.splitTrees && availableHeight >= 90) {
+    return trySplitHierarchyTree(block, availableHeight, isTwoColumn, fontSize);
+  }
+  if (
+    (block.type === 'list-unordered' || block.type === 'list-ordered') &&
+    layoutSettings.splitLists &&
+    availableHeight >= 36
+  ) {
+    return trySplitList(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  if (
+    (block.type === 'paragraph' || block.type === 'lead-paragraph') &&
+    layoutSettings.splitParagraphs &&
+    availableHeight >= 32
+  ) {
+    return trySplitParagraph(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  if (availableHeight < 80) return null;
+  if ((block.type === 'callout' || block.type === 'quote') && layoutSettings.splitBoxes) {
+    return trySplitBox(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  if (block.type === 'table' && layoutSettings.splitTables) {
+    return trySplitTable(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  if (
+    (block.type === 'question-mcq' || block.type === 'question-open' || block.type === 'question-matching') &&
+    layoutSettings.splitQuestions
+  ) {
+    return trySplitQuestion(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  if (
+    (block.type === 'stat-callout' || block.type === 'step-milestone' || block.type === 'formula-card') &&
+    layoutSettings.splitCards
+  ) {
+    return trySplitCard(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+  }
+  return null;
+}
+
+/** Wraps splitBlockOnce: the continued part never starts a new page by itself (it already does). */
+function trySplitForPage(
+  block: ParsedBlock,
+  availableHeight: number,
+  isTwoColumn: boolean,
+  fontSize: string,
+  measuredMetrics: MeasuredLayoutMetrics | undefined,
+  layoutSettings: LayoutSettings
+): { part1: ParsedBlock; part2: ParsedBlock } | null {
+  const split = splitBlockOnce(
+    block,
+    availableHeight,
+    isTwoColumn,
+    fontSize,
+    measuredMetrics,
+    layoutSettings
+  );
+  if (!split) return null;
+  return {
+    part1: split.part1,
+    part2: { ...split.part2, pageBreakBefore: undefined }
+  };
+}
+
 function finalizePageBlocks(pageBlocks: ParsedBlock[]): ParsedBlock[] {
   const result = [...pageBlocks];
   while (result.length > 0 && result[result.length - 1].type === 'divider') {
@@ -644,9 +1099,16 @@ export function paginateBlocks(
   const totalSheetHeight = dimensions.height;
   const margins = resolvePageMarginsPx(config);
 
-  // Real publication inner height: token page margins minus running header & footer
-  const headerOverhead = config.enableRunningHeader ? 42 : 0;
-  const footerOverhead = config.enableRunningFooter ? 28 : 0;
+  // Real publication inner height: token page margins minus running header & footer.
+  // A fixed bar height from the Header tab also counts in this fallback estimate.
+  const headerHeightSetting = config.styleOverrides?.header?.height;
+  const footerHeightSetting = config.styleOverrides?.footer?.height;
+  const headerOverhead = config.enableRunningHeader
+    ? Math.max(42, typeof headerHeightSetting === 'number' ? headerHeightSetting : 0)
+    : 0;
+  const footerOverhead = config.enableRunningFooter
+    ? Math.max(28, typeof footerHeightSetting === 'number' ? footerHeightSetting : 0)
+    : 0;
   const verticalPadding = margins.top + margins.bottom;
   const fallbackInnerHeight = Math.max(
     320,
@@ -698,6 +1160,19 @@ export function paginateBlocks(
       continue;
     }
 
+    // A manual "Page break before this block" starts a new page right here.
+    // The preview shows this new page directly, and the export copies the same pages.
+    if (block.pageBreakBefore && currentPageBlocks.length > 0) {
+      pages.push({
+        pageNumber: pages.length + 1,
+        isFirstPage: isFirst,
+        blocks: finalizePageBlocks(currentPageBlocks)
+      });
+      currentPageBlocks = [];
+      currentUsedHeight = 0;
+      isFirst = false;
+    }
+
     const blockHeight = getBlockHeight(block, isTwoColumn, config.fontSize, measuredMetrics);
     const capacity = isFirst ? page1Capacity : subsequentCapacity;
     const remainingCapacity = capacity - currentUsedHeight;
@@ -706,63 +1181,32 @@ export function paginateBlocks(
       block.type === 'heading-1' ||
       block.type === 'heading-2' ||
       block.type === 'heading-3';
+    const keepWithNext = block.keepWithNext === true;
+    const shouldKeepWithNext =
+      keepWithNext || (isHeading && layoutSettings.keepHeadingsWithNext);
 
-    // Lookahead orphan-heading check: ensure heading + follow-up content can fit together
-    const minFollowUpHeight = isHeading
+    // Lookahead check: keep a heading (or a block marked "Keep with next") with the block that follows it
+    const minFollowUpHeight = shouldKeepWithNext
       ? getMinFollowUpHeight(blockQueue, capacity, isTwoColumn, config.fontSize, measuredMetrics)
       : 0;
     const isOrphanHeading =
-      layoutSettings.keepHeadingsWithNext &&
-      isHeading &&
+      shouldKeepWithNext &&
       currentPageBlocks.length > 0 &&
       currentUsedHeight + blockHeight + minFollowUpHeight > capacity;
 
     const wouldExceed = currentUsedHeight + blockHeight > capacity;
 
     if (currentPageBlocks.length > 0 && (wouldExceed || isOrphanHeading)) {
-      // 0. Try splitting hierarchy trees cleanly across branches if tree exceeds remaining capacity
-      if (!isOrphanHeading && layoutSettings.splitTrees && block.type === 'hierarchy-tree' && remainingCapacity >= 90) {
-        const splitTree = trySplitHierarchyTree(block, remainingCapacity, isTwoColumn, config.fontSize);
-        if (splitTree) {
-          currentPageBlocks.push(splitTree.part1);
-          pages.push({
-            pageNumber: pages.length + 1,
-            isFirstPage: isFirst,
-            blocks: finalizePageBlocks(currentPageBlocks)
-          });
-
-          currentPageBlocks = [];
-          currentUsedHeight = 0;
-          isFirst = false;
-
-          blockQueue.unshift(splitTree.part2);
-          continue;
-        }
-      }
-
-      // 1. Try splitting lists strictly in sequence if list exceeds remaining capacity
-      if (!isOrphanHeading && layoutSettings.splitLists && (block.type === 'list-unordered' || block.type === 'list-ordered') && remainingCapacity >= 36) {
-        const splitList = trySplitList(block, remainingCapacity, isTwoColumn, config.fontSize, measuredMetrics);
-        if (splitList) {
-          currentPageBlocks.push(splitList.part1);
-          pages.push({
-            pageNumber: pages.length + 1,
-            isFirstPage: isFirst,
-            blocks: finalizePageBlocks(currentPageBlocks)
-          });
-
-          currentPageBlocks = [];
-          currentUsedHeight = 0;
-          isFirst = false;
-
-          blockQueue.unshift(splitList.part2);
-          continue;
-        }
-      }
-
-      // 2. Try splitting paragraphs strictly in sequence if paragraph exceeds remaining capacity
-      if (!isOrphanHeading && layoutSettings.splitParagraphs && (block.type === 'paragraph' || block.type === 'lead-paragraph') && remainingCapacity >= 32) {
-        const split = trySplitParagraph(block, remainingCapacity, isTwoColumn, config.fontSize, measuredMetrics);
+      // Try the split rules from the Page tab (trees, lists, paragraphs, boxes, tables, questions, cards)
+      if (!isOrphanHeading) {
+        const split = trySplitForPage(
+          block,
+          remainingCapacity,
+          isTwoColumn,
+          config.fontSize,
+          measuredMetrics,
+          layoutSettings
+        );
         if (split) {
           currentPageBlocks.push(split.part1);
           pages.push({
@@ -792,10 +1236,18 @@ export function paginateBlocks(
       isFirst = false;
 
       blockQueue.unshift(block);
-    } else if (currentPageBlocks.length === 0 && wouldExceed && layoutSettings.splitTrees && block.type === 'hierarchy-tree') {
-      const splitTree = trySplitHierarchyTree(block, capacity, isTwoColumn, config.fontSize);
-      if (splitTree) {
-        currentPageBlocks.push(splitTree.part1);
+    } else if (currentPageBlocks.length === 0 && wouldExceed) {
+      // A block taller than a full page: use the split rules, or place it as it is
+      const split = trySplitForPage(
+        block,
+        capacity,
+        isTwoColumn,
+        config.fontSize,
+        measuredMetrics,
+        layoutSettings
+      );
+      if (split) {
+        currentPageBlocks.push(split.part1);
         pages.push({
           pageNumber: pages.length + 1,
           isFirstPage: isFirst,
@@ -804,7 +1256,7 @@ export function paginateBlocks(
         currentPageBlocks = [];
         currentUsedHeight = 0;
         isFirst = false;
-        blockQueue.unshift(splitTree.part2);
+        blockQueue.unshift(split.part2);
       } else {
         currentPageBlocks.push(block);
         currentUsedHeight += blockHeight;

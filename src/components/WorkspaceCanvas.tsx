@@ -167,7 +167,16 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const contentVersion = useMemo(
     () =>
       JSON.stringify([
-        blocks.map((b) => [b.id, b.type, (b.rawText || '').length, b.title || '', (b.items || []).length]),
+        blocks.map((b) => [
+          b.id,
+          b.type,
+          (b.rawText || '').length,
+          b.title || '',
+          (b.items || []).length,
+          b.pageBreakBefore ? '1' : '0',
+          b.keepWithNext ? '1' : '0',
+          b.imageSrc || ''
+        ]),
         config.pageFormat,
         config.pageOrientation,
         config.columnLayout,
@@ -183,6 +192,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         config.citationStyle,
         config.styleOverrides,
         config.boxes,
+        config.layout,
         metadata.chapterNumber,
         metadata.chapterTitle,
         metadata.chapterSubtitle,

@@ -63,7 +63,8 @@ export type BlockType =
   | 'flow-chart'
   | 'divider'
   | 'code'
-  | 'footnote';
+  | 'footnote'
+  | 'image';
 
 export interface FlowChartNode {
   id: string;
@@ -246,6 +247,14 @@ export interface ParsedBlock {
   explanation?: string;
   hintOrAnswer?: string;
   showSolutionByDefault?: boolean;
+  /** Image block: source URL or data URL, alt text and caption. */
+  imageSrc?: string;
+  imageAlt?: string;
+  imageCaption?: string;
+  /** Start this block on a new page (shown as a new page in the preview and the PDF). */
+  pageBreakBefore?: boolean;
+  /** Keep this block on the same page as the start of the block that follows it. */
+  keepWithNext?: boolean;
 }
 
 export interface ChapterMetadata {
@@ -285,6 +294,8 @@ export interface RunningBarStyleOverride {
   color?: string;
   borderColor?: string;
   showPageNumber?: boolean;
+  /** Fixed height of the running bar in design pixels. 0 or missing means auto height. */
+  height?: number;
   /** Running header: replaces the automatic chapter label. Footer: unused. */
   text?: string;
   /** Footer: replaces the centre note ("Textbook Edition"). Header: unused. */
@@ -365,6 +376,14 @@ export interface LayoutSettings {
   splitLists: boolean;
   /** Let a large hierarchy tree continue on the next page. */
   splitTrees: boolean;
+  /** Let a long box (callout or quote) continue on the next page. */
+  splitBoxes: boolean;
+  /** Let a long table continue on the next page, with the table header repeated. */
+  splitTables: boolean;
+  /** Let a long question continue on the next page. */
+  splitQuestions: boolean;
+  /** Let a long card (stat, step, formula) continue on the next page. */
+  splitCards: boolean;
 }
 
 export interface TextbookConfig {

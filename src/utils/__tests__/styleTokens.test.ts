@@ -70,6 +70,18 @@ describe('resolveDocumentStyle', () => {
     });
   });
 
+  it('keeps the header and footer height inside the safe range', () => {
+    const tall = resolveDocumentStyle({
+      ...baseConfig,
+      styleOverrides: { header: { height: 999 }, footer: { height: -20 } }
+    });
+    expect(tall.header.height).toBe(160);
+    expect(tall.footer.height).toBe(0);
+    const plain = resolveDocumentStyle(baseConfig);
+    expect(plain.header.height).toBe(0);
+    expect(plain.footer.height).toBe(0);
+  });
+
   it('uses the paper tone unless a custom page background override exists', () => {
     const toneStyle = resolveDocumentStyle({ ...baseConfig, paperTone: 'natural-cream' });
     const overrideStyle = resolveDocumentStyle({

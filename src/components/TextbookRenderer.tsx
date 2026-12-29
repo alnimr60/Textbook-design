@@ -602,7 +602,10 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           b.flowChartData,
           b.subtitle,
           b.formulaNotation,
-          b.stepNumber
+          b.stepNumber,
+          b.imageSrc,
+          b.imageAlt,
+          b.imageCaption
         ])
       )
       .join('|');
@@ -966,7 +969,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             style={{
               fontSize: `${docStyle.header.fontSize}px`,
               color: docStyle.header.color,
-              borderColor: docStyle.header.borderColor
+              borderColor: docStyle.header.borderColor,
+              minHeight: docStyle.header.height > 0 ? `${docStyle.header.height}px` : undefined
             }}
           >
             <span className="font-semibold leading-normal">
@@ -1072,7 +1076,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             style={{
               fontSize: `${docStyle.footer.fontSize}px`,
               color: docStyle.footer.color,
-              borderColor: docStyle.footer.borderColor
+              borderColor: docStyle.footer.borderColor,
+              minHeight: docStyle.footer.height > 0 ? `${docStyle.footer.height}px` : undefined
             }}
           >
             <span className="leading-normal">
@@ -1136,7 +1141,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   style={{
                     fontSize: `${docStyle.header.fontSize}px`,
                     color: docStyle.header.color,
-                    borderColor: docStyle.header.borderColor
+                    borderColor: docStyle.header.borderColor,
+                    minHeight: docStyle.header.height > 0 ? `${docStyle.header.height}px` : undefined
                   }}
                 >
                   <span className="font-semibold leading-normal">
@@ -1324,7 +1330,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   style={{
                     fontSize: `${docStyle.footer.fontSize}px`,
                     color: docStyle.footer.color,
-                    borderColor: docStyle.footer.borderColor
+                    borderColor: docStyle.footer.borderColor,
+                    minHeight: docStyle.footer.height > 0 ? `${docStyle.footer.height}px` : undefined
                   }}
                 >
                   <span className="leading-normal">{safeFooterTitle}</span>
@@ -3413,6 +3420,27 @@ function renderBlock(
         <div className="my-2 pt-1 text-[10px] text-neutral-500 font-sans border-t border-neutral-200 [break-inside:avoid]">
           {renderRichText(block.rawText, theme, config.citationStyle)}
         </div>
+      );
+    }
+
+    case 'image': {
+      if (!block.imageSrc) return null;
+      const caption = block.imageCaption || block.imageAlt;
+      return (
+        <figure className="my-4 [break-inside:avoid] text-center" data-block-type="image">
+          {/* The same <img> element is shown in the preview and copied to the PDF. */}
+          <img
+            src={block.imageSrc}
+            alt={block.imageAlt || ''}
+            className="inline-block max-w-full h-auto rounded-sm border"
+            style={{ borderColor: theme.borderColor }}
+          />
+          {caption && (
+            <figcaption className="mt-1.5 text-[11px] italic text-neutral-600 font-sans leading-snug">
+              {caption}
+            </figcaption>
+          )}
+        </figure>
       );
     }
 

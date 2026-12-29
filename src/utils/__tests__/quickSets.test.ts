@@ -55,6 +55,39 @@ describe('quick sets', () => {
     const config = createDefaultConfig();
     const set = createQuickSet(config, [], 'page');
     expect(summarizeQuickSet(set)).toContain('A4');
-    expect(summarizeQuickSet(set)).toContain('85% fill');
+    expect(summarizeQuickSet(set)).not.toContain('% fill');
+  });
+
+  it('keeps page breaks and header/footer in their own scopes', () => {
+    const base = createDefaultConfig();
+    const saved = {
+      ...base,
+      layout: { ...base.layout!, pageFillPercent: 70, splitTables: false },
+      styleOverrides: { header: { height: 50, fontSize: 12 } }
+    };
+    const layoutSet = createQuickSet(saved, [], 'layout');
+    const headerSet = createQuickSet(saved, [], 'headerFooter');
+    expect(layoutSet.config.pageFormat).toBeUndefined();
+    expect(layoutSet.config.layout?.pageFillPercent).toBe(70);
+    expect(layoutSet.config.layout?.splitTables).toBe(false);
+    expect(headerSet.config.styleOverrides?.header?.height).toBe(50);
+    expect(summarizeQuickSet(layoutSet)).toContain('70% fill');
+    expect(summarizeQuickSet(headerSet)).toContain('Header');
+
+    // Applying the layout part changes only page breaks, not the header or page size.
+    const current = {
+      ...base,
+      pageFormat: 'Letter' as const,
+      styleOverrides: { header: { height: 20 } }
+    };
+    const next = applyQuickSet(current, layoutSet);
+    expect(next.pageFormat).toBe('Letter');
+    expect(next.styleOverrides?.header?.height).toBe(20);
+    expect(next.layout?.pageFillPercent).toBe(70);
+
+    // An old header override is cleared when the saved header part has none.
+    const emptyHeaderSet = createQuickSet(base, [], 'headerFooter');
+    const cleared = applyQuickSet(current, emptyHeaderSet);
+    expect(cleared.styleOverrides?.header).toBeUndefined();
   });
 });

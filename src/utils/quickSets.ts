@@ -1,5 +1,5 @@
 import { StyleOverrides, TextbookConfig } from '../types';
-import { FONT_PAIRS, PAPER_TONES, THEMES } from './themeData';
+import { FONT_PAIRS, PAPER_TONES, TABLE_STYLES, THEMES } from './themeData';
 import { DEFAULT_LAYOUT_SETTINGS, resolveLayoutSettings } from './layoutRules';
 
 export const QUICK_SETS_STORAGE_KEY = 'pixelhint:quick-sets:v1';
@@ -19,7 +19,11 @@ export type QuickSetScope =
   | 'heading1'
   | 'heading2'
   | 'heading3'
-  | 'boxes';
+  | 'boxes'
+  | 'layout'
+  | 'headerFooter'
+  | 'tables'
+  | 'citations';
 
 export const QUICK_SET_SCOPES: QuickSetScope[] = [
   'all',
@@ -29,7 +33,11 @@ export const QUICK_SET_SCOPES: QuickSetScope[] = [
   'heading1',
   'heading2',
   'heading3',
-  'boxes'
+  'boxes',
+  'layout',
+  'headerFooter',
+  'tables',
+  'citations'
 ];
 
 export const QUICK_SET_SCOPE_LABELS: Record<QuickSetScope, string> = {
@@ -40,7 +48,11 @@ export const QUICK_SET_SCOPE_LABELS: Record<QuickSetScope, string> = {
   heading1: 'Heading 1',
   heading2: 'Heading 2',
   heading3: 'Heading 3',
-  boxes: 'Boxes'
+  boxes: 'Boxes',
+  layout: 'Page breaks & fit',
+  headerFooter: 'Header & footer',
+  tables: 'Table style',
+  citations: 'Citation style'
 };
 
 /** A saved look (scope 'all') or a saved part of the design (other scopes). */
@@ -143,20 +155,37 @@ export function sliceConfig(config: TextbookConfig, scope: QuickSetScope): Parti
       const patch: Partial<TextbookConfig> = {
         pageFormat: config.pageFormat,
         pageOrientation: config.pageOrientation || 'portrait',
-        columnLayout: config.columnLayout,
-        layout: cloneValue(resolveLayoutSettings(config))
+        columnLayout: config.columnLayout
       };
       if (so.pageMargin && Object.keys(so.pageMargin).length > 0) {
         patch.styleOverrides = { pageMargin: cloneValue(so.pageMargin) };
       }
       return patch;
     }
+    case 'layout': {
+      return { layout: cloneValue(resolveLayoutSettings(config)) };
+    }
+    case 'headerFooter': {
+      const patch: Partial<TextbookConfig> = {
+        enableRunningHeader: config.enableRunningHeader,
+        enableRunningFooter: config.enableRunningFooter
+      };
+      const bars: StyleOverrides = {};
+      if (so.header) bars.header = cloneValue(so.header);
+      if (so.footer) bars.footer = cloneValue(so.footer);
+      if (Object.keys(bars).length > 0) patch.styleOverrides = bars;
+      return patch;
+    }
+    case 'tables': {
+      return { tableStyle: config.tableStyle || 'booktabs' };
+    }
+    case 'citations': {
+      return { citationStyle: config.citationStyle || 'superscript' };
+    }
     case 'theme': {
       const patch: Partial<TextbookConfig> = {
         theme: config.theme,
-        paperTone: config.paperTone || 'warm-ivory',
-        tableStyle: config.tableStyle || 'booktabs',
-        citationStyle: config.citationStyle || 'superscript'
+        paperTone: config.paperTone || 'warm-ivory'
       };
       if (config.accentColor !== undefined) patch.accentColor = config.accentColor;
       const cols = pickDefined(so.colors);
@@ -204,8 +233,22 @@ function withoutScope(current: TextbookConfig, scope: QuickSetScope): TextbookCo
       delete so.callouts;
       break;
     case 'page':
-      next.layout = undefined;
       delete so.pageMargin;
+      break;
+    case 'layout':
+      next.layout = undefined;
+      break;
+    case 'headerFooter':
+      next.enableRunningHeader = true;
+      next.enableRunningFooter = true;
+      delete so.header;
+      delete so.footer;
+      break;
+    case 'tables':
+      delete next.tableStyle;
+      break;
+    case 'citations':
+      delete next.citationStyle;
       break;
     case 'theme':
       delete next.accentColor;
@@ -258,15 +301,44 @@ export function summarizeQuickSet(set: QuickSet): string {
       return count > 0 ? `${count} box setting${count === 1 ? '' : 's'}` : 'Box colours and settings';
     }
     case 'page': {
-      const layout = { ...DEFAULT_LAYOUT_SETTINGS, ...(c.layout || {}) };
       const parts = [
         c.pageFormat || 'A4',
-        c.pageOrientation === 'landscape' ? 'Landscape' : 'Portrait',
-        `${layout.pageFillPercent}% fill`
+        c.pageOrientation === 'landscape' ? 'Landscape' : 'Portrait'
       ];
       if (c.columnLayout === 'two-column') parts.push('Two columns');
       if (c.columnLayout === 'margin-layout') parts.push('Margin notes');
       return parts.join(' · ');
+    }
+    case 'layout': {
+      const layout = { ...DEFAULT_LAYOUT_SETTINGS, ...(c.layout || {}) };
+      const splitCount = [
+        layout.splitParagraphs,
+        layout.splitLists,
+        layout.splitTrees,
+        layout.splitBoxes,
+        layout.splitTables,
+        layout.splitQuestions,
+        layout.splitCards
+      ].filter(Boolean).length;
+      return `${layout.pageFillPercent}% fill · ${splitCount} split rule${splitCount === 1 ? '' : 's'}`;
+    }
+    case 'headerFooter': {
+      const parts: string[] = [];
+      if (c.enableRunningHeader !== false) parts.push('Header');
+      if (c.enableRunningFooter !== false) parts.push('Footer');
+      return parts.length > 0 ? parts.join(' · ') : 'No running bars';
+    }
+    case 'tables': {
+      return TABLE_STYLES.find((t) => t.id === c.tableStyle)?.name || c.tableStyle || 'Booktabs';
+    }
+    case 'citations': {
+      const labels: Record<string, string> = {
+        superscript: 'Superscript',
+        pill: 'Pill',
+        bracket: 'Bracket',
+        hidden: 'Hidden'
+      };
+      return labels[c.citationStyle || 'superscript'] || 'Superscript';
     }
     case 'theme': {
       const tone = PAPER_TONES.find((p) => p.id === c.paperTone)?.name || c.paperTone;

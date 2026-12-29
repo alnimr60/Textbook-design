@@ -6,7 +6,11 @@ export const DEFAULT_LAYOUT_SETTINGS: LayoutSettings = {
   keepHeadingsWithNext: true,
   splitParagraphs: true,
   splitLists: true,
-  splitTrees: true
+  splitTrees: true,
+  splitBoxes: true,
+  splitTables: true,
+  splitQuestions: true,
+  splitCards: true
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -23,7 +27,11 @@ export function sanitizeLayoutSettings(input: unknown): LayoutSettings {
     keepHeadingsWithNext: input.keepHeadingsWithNext !== false,
     splitParagraphs: input.splitParagraphs !== false,
     splitLists: input.splitLists !== false,
-    splitTrees: input.splitTrees !== false
+    splitTrees: input.splitTrees !== false,
+    splitBoxes: input.splitBoxes !== false,
+    splitTables: input.splitTables !== false,
+    splitQuestions: input.splitQuestions !== false,
+    splitCards: input.splitCards !== false
   };
 }
 
@@ -39,6 +47,10 @@ export function resolveLayoutSettings(config: Pick<TextbookConfig, 'layout'>): L
     keepHeadingsWithNext: saved.keepHeadingsWithNext !== false,
     splitParagraphs: saved.splitParagraphs !== false,
     splitLists: saved.splitLists !== false,
-    splitTrees: saved.splitTrees !== false
+    splitTrees: saved.splitTrees !== false,
+    splitBoxes: saved.splitBoxes !== false,
+    splitTables: saved.splitTables !== false,
+    splitQuestions: saved.splitQuestions !== false,
+    splitCards: saved.splitCards !== false
   };
 }

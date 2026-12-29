@@ -111,6 +111,8 @@ function stripListPrefix(text: string): string {
 function isExplicitOrStructuralLine(trimmed: string): boolean {
   if (!trimmed) return true;
   if (/^#{1,6}\s+/.test(trimmed)) return true;
+  if (/^!\[/.test(trimmed)) return true;
+  if (/^<img\b/i.test(trimmed)) return true;
   if (/^```/.test(trimmed)) return true;
   if (/^\|/.test(trimmed)) return true;
   if (/^>\s?/.test(trimmed)) return true;

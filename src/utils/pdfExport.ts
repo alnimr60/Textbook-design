@@ -11,6 +11,7 @@ import {
   PDFOperatorNames,
   PDFPage,
   PDFRef,
+  PDFString,
   RGB,
   StandardFonts,
   degrees,
@@ -1701,6 +1702,146 @@ async function drawWatermarkLayer(
   });
 }
 
+// ============================================================================
+// Layer 2.5: Raster images from the rendered page (the same <img> shown in the preview)
+// ============================================================================
+
+function sniffRasterType(bytes: Uint8Array): 'png' | 'jpg' | null {
+  if (bytes.length > 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) {
+    return 'png';
+  }
+  if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return 'jpg';
+  }
+  return null;
+}
+
+async function fetchImageBytes(src: string): Promise<Uint8Array | null> {
+  try {
+    if (/^data:/i.test(src)) {
+      const comma = src.indexOf(',');
+      if (comma < 0) return null;
+      const meta = src.slice(0, comma).toLowerCase();
+      const payload = src.slice(comma + 1);
+      if (meta.includes(';base64')) return dataUrlToUint8Array(src);
+      return new TextEncoder().encode(decodeURIComponent(payload));
+    }
+    if (!/^https?:/i.test(src)) return null;
+    const resp = await fetch(src, { mode: 'cors' });
+    if (!resp.ok) return null;
+    return new Uint8Array(await resp.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+async function drawRasterImages(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number
+): Promise<void> {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+  const imgs = Array.from(sheet.querySelectorAll('img'));
+
+  for (const img of imgs) {
+    try {
+      if (img.closest('.no-print') || img.closest('svg')) continue;
+      const st = window.getComputedStyle(img);
+      if (st.display === 'none' || st.visibility === 'hidden' || parseFloat(st.opacity || '1') <= 0.01) {
+        continue;
+      }
+      const rect = img.getBoundingClientRect();
+      if (rect.width < 2 || rect.height < 2) continue;
+      if (
+        rect.right < sheetRect.left ||
+        rect.left > sheetRect.right ||
+        rect.bottom < sheetRect.top ||
+        rect.top > sheetRect.bottom
+      ) {
+        continue;
+      }
+      const src = img.currentSrc || img.src;
+      if (!src) continue;
+      const bytes = await fetchImageBytes(src);
+      if (!bytes) continue;
+      const kind = sniffRasterType(bytes);
+      if (!kind) continue;
+      const embedded = kind === 'png' ? await pdfDoc.embedPng(bytes) : await pdfDoc.embedJpg(bytes);
+      const xPt = (rect.left - sheetRect.left) * scaleX;
+      const wPt = rect.width * scaleX;
+      const hPt = rect.height * scaleY;
+      const yBottomPt = pageHeightPt - (rect.bottom - sheetRect.top) * scaleY;
+      if (xPt + wPt < 0 || xPt > pageWidthPt || yBottomPt + hPt < 0 || yBottomPt > pageHeightPt) continue;
+      page.drawImage(embedded, { x: xPt, y: yBottomPt, width: wPt, height: hPt });
+    } catch {
+      // A broken or unsupported image never stops the export
+    }
+  }
+}
+
+// ============================================================================
+// Layer 2.6: Clickable links from the rendered page (the same <a> shown in the preview)
+// ============================================================================
+
+function drawPdfLinks(
+  pdfDoc: PDFDocument,
+  page: PDFPage,
+  sheet: HTMLElement,
+  sheetRect: DOMRect,
+  pageWidthPt: number,
+  pageHeightPt: number
+): void {
+  const scaleX = pageWidthPt / sheetRect.width;
+  const scaleY = pageHeightPt / sheetRect.height;
+  const anchors = Array.from(sheet.querySelectorAll<HTMLAnchorElement>('a[href]'));
+
+  for (const anchor of anchors) {
+    try {
+      if (anchor.closest('.no-print')) continue;
+      const href = anchor.getAttribute('href') || '';
+      if (!/^https?:\/\//i.test(href)) continue;
+      const rect = anchor.getBoundingClientRect();
+      if (rect.width < 1 || rect.height < 1) continue;
+      const xA = (rect.left - sheetRect.left) * scaleX;
+      const xB = xA + rect.width * scaleX;
+      const yTop = pageHeightPt - (rect.top - sheetRect.top) * scaleY;
+      const yBottom = pageHeightPt - (rect.bottom - sheetRect.top) * scaleY;
+      const left = Math.max(0, Math.min(pageWidthPt, Math.min(xA, xB)));
+      const right = Math.max(0, Math.min(pageWidthPt, Math.max(xA, xB)));
+      const bottom = Math.max(0, Math.min(pageHeightPt, Math.min(yTop, yBottom)));
+      const top = Math.max(0, Math.min(pageHeightPt, Math.max(yTop, yBottom)));
+      if (right - left < 1 || top - bottom < 1) continue;
+
+      const ctx = pdfDoc.context;
+      const actionRef = ctx.register(
+        ctx.obj({ Type: 'Action', S: 'URI', URI: PDFString.of(href) })
+      );
+      const annotRef = ctx.register(
+        ctx.obj({
+          Type: 'Annot',
+          Subtype: 'Link',
+          Rect: [
+            Number(left.toFixed(2)),
+            Number(bottom.toFixed(2)),
+            Number(right.toFixed(2)),
+            Number(top.toFixed(2))
+          ],
+          Border: [0, 0, 0],
+          F: 4,
+          A: actionRef
+        })
+      );
+      page.node.addAnnot(annotRef);
+    } catch {
+      // A broken link never stops the export
+    }
+  }
+}
+
 export interface PdfOutlineEntry {
   title: string;
   level: number;
@@ -1896,6 +2037,16 @@ export async function downloadDirectPdf(
       // Layer 2: Crisp inline SVGs (callouts, quote marks, diagrams)
       await drawVectorTextOrSvgSafe(() =>
         drawVectorSheetSvgs(pdfDoc, page, sheet, sheetRect, widthPt, heightPt)
+      );
+
+      // Layer 2.5: Raster images shown in the preview
+      await drawVectorTextOrSvgSafe(() =>
+        drawRasterImages(pdfDoc, page, sheet, sheetRect, widthPt, heightPt)
+      );
+
+      // Layer 2.6: Clickable web links
+      await drawVectorTextOrSvgSafe(async () =>
+        drawPdfLinks(pdfDoc, page, sheet, sheetRect, widthPt, heightPt)
       );
 
       // Layer 3: Visible pure vector TrueType typography anchored exactly to DOM word coordinates

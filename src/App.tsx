@@ -16,6 +16,9 @@ import { buildBoxMenu, resolveCalloutConfig } from './utils/calloutRules';
 import { applyQuickSet, markActiveQuickSet } from './utils/quickSets';
 import { resolveDocumentStyle } from './utils/styleTokens';
 import { convertDocxFileToRichText } from './utils/richTextImport';
+import { prepareMarkdownForImport } from './utils/markdownImport';
+import { buildImportReport, type ImportReport } from './utils/importReport';
+import { ImportReportModal } from './components/ImportReportModal';
 import { getPageDimensionsMm } from './utils/pageSizes';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import {
@@ -162,6 +165,7 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressInfo | null>(null);
   const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
+  const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -507,20 +511,41 @@ export default function App() {
     const lower = file.name.toLowerCase();
     setIsImporting(true);
     try {
+      let importedText = '';
+      let importedHints: PasteHint[] = [];
       if (lower.endsWith('.docx')) {
         const imported = await convertDocxFileToRichText(file);
         if (!imported.plainText.trim()) {
           showNotice('That Word file looks empty — nothing to import.');
           return;
         }
-        applyNewDocument(imported.plainText, imported.hints);
+        importedText = imported.plainText;
+        importedHints = imported.hints;
       } else {
         const text = await file.text();
         if (!text.trim()) {
           showNotice('That file looks empty — nothing to import.');
           return;
         }
-        applyNewDocument(text, []);
+        importedText =
+          lower.endsWith('.md') || lower.endsWith('.markdown')
+            ? prepareMarkdownForImport(text).text
+            : text;
+      }
+      applyNewDocument(importedText, importedHints);
+
+      // Build a short report so the user can see what was detected.
+      try {
+        const reportAnalysis = analyzeStructure({
+          rawText: importedText,
+          autoDetect: true,
+          pasteHints: importedHints,
+          callouts: calloutConfig
+        });
+        const reportParsed = parseTextbookChapter(reportAnalysis.markedText, { callouts: calloutConfig });
+        setImportReport(buildImportReport(file.name, importedText, reportParsed.blocks));
+      } catch {
+        setImportReport(null);
       }
       showNotice(`Imported ${file.name}`);
     } catch (err) {
@@ -638,6 +663,23 @@ export default function App() {
 
   const handleClearSelection = () => {
     setSelectedBlockId(null);
+  };
+
+  /** Page-break flags for the selected block. Saved with the document, so undo works. */
+  const updateSelectedBlock = (patch: Partial<ParsedBlock>) => {
+    if (!selectedBlockId) return;
+    const id = selectedBlockId;
+    if (docRef.current.extraBlocks.some((b) => b.id === id)) {
+      updateDoc(
+        (prev) => ({
+          ...prev,
+          extraBlocks: prev.extraBlocks.map((b) => (b.id === id ? { ...b, ...patch } : b))
+        }),
+        true
+      );
+      return;
+    }
+    updateDoc((prev) => ({ ...prev, blockEdits: mergeBlockEdit(prev.blockEdits, id, patch) }), true);
   };
 
   const openDrawer = () => {
@@ -777,7 +819,8 @@ export default function App() {
     onActiveTabChange: setDesignTab,
     selectedBlock,
     onApplySelectedType: handleApplySelectedType,
-    onClearSelection: handleClearSelection
+    onClearSelection: handleClearSelection,
+    onUpdateSelectedBlock: updateSelectedBlock
   };
 
   const drawerFooter = (
@@ -1100,6 +1143,9 @@ export default function App() {
           </div>
         </div>
       )}
+
+      {/* Import report */}
+      <ImportReportModal report={importReport} onClose={() => setImportReport(null)} />
 
       {/* PDF ready modal */}
       <PdfReadyModal
