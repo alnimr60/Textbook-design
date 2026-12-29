@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { CheckCircle2, AlertTriangle, FileText, X } from 'lucide-react';
 import type { ImportReport } from '../utils/importReport';
 
@@ -8,13 +8,22 @@ interface ImportReportModalProps {
 }
 
 export const ImportReportModal: React.FC<ImportReportModalProps> = ({ report, onClose }) => {
+  useEffect(() => {
+    if (!report) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [report, onClose]);
+
   if (!report) return null;
 
   return (
     <div className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center p-0 sm:p-4" role="dialog" aria-modal="true" aria-label="Import report">
       <div className="fixed inset-0 bg-black/50" onClick={onClose} />
       <div
-        className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 overflow-hidden no-print"
+        className="ph-sheet-safe relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 sm:p-6 overflow-hidden no-print"
         data-import-report
         onClick={(e) => e.stopPropagation()}
       >
@@ -72,7 +81,7 @@ export const ImportReportModal: React.FC<ImportReportModalProps> = ({ report, on
         <button
           type="button"
           onClick={onClose}
-          className="mt-4 w-full h-9 rounded-xl bg-neutral-950 text-white text-xs font-semibold hover:bg-neutral-800 cursor-pointer"
+          className="mt-4 w-full h-11 sm:h-9 rounded-xl bg-neutral-950 text-white text-sm sm:text-xs font-semibold hover:bg-neutral-800 cursor-pointer"
         >
           OK
         </button>

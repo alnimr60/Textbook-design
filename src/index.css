@@ -197,6 +197,34 @@ body {
   }
 }
 
+/* Phone pass: touch comfort, no input zoom, and safe areas */
+@media (max-width: 1023px) {
+  /* iOS Safari zooms the page when a small text field gets focus. Keep text at 16px on phones. */
+  input:not([type='checkbox']):not([type='radio']):not([type='color']):not([type='range']):not([type='file']),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+button,
+[role='button'],
+a,
+label {
+  -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
+}
+
+/* Bottom sheets on phones leave room for the home indicator. */
+.ph-sheet-safe {
+  padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
+}
+@media (min-width: 640px) {
+  .ph-sheet-safe {
+    padding-bottom: 1.5rem;
+  }
+}
+
 /* Custom Scrollbars */
 ::-webkit-scrollbar {
   width: 6px;

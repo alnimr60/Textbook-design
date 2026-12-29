@@ -74,7 +74,7 @@ export const PdfReadyModal: React.FC<PdfReadyModalProps> = ({
 
       {/* Modal Dialog Card */}
       <div
-        className="relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 sm:p-6 overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-150"
+        className="ph-sheet-safe relative w-full max-w-md bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 sm:p-6 overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-150"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}

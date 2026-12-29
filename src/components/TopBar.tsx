@@ -84,7 +84,10 @@ export const TopBar: React.FC<TopBarProps> = ({
     : 'Export PDF';
 
   return (
-    <header className="shrink-0 bg-white border-b border-neutral-200/90 no-print z-30">
+    <header
+      className="shrink-0 bg-white border-b border-neutral-200/90 no-print z-30"
+      style={{ paddingTop: 'env(safe-area-inset-top)' }}
+    >
       {/* Desktop top bar */}
       <div className="hidden lg:flex items-center gap-3 h-14 px-4">
         <div className="flex items-center gap-2.5 pr-4 border-r border-neutral-200">

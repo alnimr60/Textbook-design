@@ -1084,7 +1084,10 @@ export default function App() {
           aria-label="Outline and document menu"
         >
           <div className="ph-fade absolute inset-0 bg-black/35" onClick={closeDrawer} />
-          <div className="ph-drawer-panel absolute inset-y-0 left-0 w-[86%] max-w-[335px] bg-white shadow-2xl flex flex-col overflow-hidden">
+          <div
+            className="ph-drawer-panel absolute inset-y-0 left-0 w-[86%] max-w-[335px] bg-white shadow-2xl flex flex-col overflow-hidden"
+            style={{ paddingTop: 'env(safe-area-inset-top)' }}
+          >
             <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-neutral-100 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
                 <span className="w-6 h-6 rounded-md bg-neutral-900 text-white flex items-center justify-center shrink-0">
@@ -1122,7 +1125,10 @@ export default function App() {
           aria-label="Design"
         >
           <div className="ph-fade absolute inset-0 bg-black/25" onClick={closeSheet} />
-          <div className="ph-sheet-panel absolute inset-x-0 bottom-0 h-[68dvh] max-h-[70dvh] bg-white rounded-t-2xl shadow-2xl border-t border-neutral-200 flex flex-col overflow-hidden">
+          <div
+            className="ph-sheet-panel absolute inset-x-0 bottom-0 h-[70dvh] max-h-[80dvh] bg-white rounded-t-2xl shadow-2xl border-t border-neutral-200 flex flex-col overflow-hidden"
+            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+          >
             <div className="shrink-0 flex flex-col items-center pt-2 pb-1.5 border-b border-neutral-100">
               <div className="h-1 w-10 rounded-full bg-neutral-300 mb-1.5" aria-hidden="true" />
               <div className="w-full flex items-center justify-between px-4">

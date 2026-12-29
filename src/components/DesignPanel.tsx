@@ -185,7 +185,7 @@ const ToggleRow: React.FC<{
   checked: boolean;
   onChange: (checked: boolean) => void;
 }> = ({ label, hint, checked, onChange }) => (
-  <label className="flex items-center justify-between gap-3 p-2.5 rounded-xl bg-neutral-50 border border-neutral-200/80 cursor-pointer">
+  <label className="flex items-center justify-between gap-3 p-2.5 min-h-[44px] rounded-xl bg-neutral-50 border border-neutral-200/80 cursor-pointer">
     <span>
       <span className="block text-xs font-semibold text-neutral-800">{label}</span>
       {hint && <span className="block text-[10px] text-neutral-400 mt-0.5">{hint}</span>}
@@ -1325,7 +1325,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   role="menu"
                   aria-label="Save only one part"
                   data-quick-set-scope-menu
-                  className="absolute right-0 top-full mt-1 z-50 w-48 rounded-xl border border-neutral-200 bg-white shadow-xl py-1"
+                  className="absolute right-0 top-full mt-1 z-50 w-48 max-h-[min(60dvh,340px)] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-xl py-1"
                 >
                   <div className="px-3 pt-1 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
                     Save only…
@@ -1337,7 +1337,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       role="menuitem"
                       data-quick-set-scope={scope}
                       onClick={() => handleSaveLook(scope)}
-                      className="w-full text-left px-3 py-1.5 text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+                      className="w-full text-left px-3 py-2 text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
                     >
                       {QUICK_SET_SCOPE_LABELS[scope]}
                     </button>
