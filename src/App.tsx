@@ -26,6 +26,17 @@ import {
   type PdfExportProgress,
   type PdfExportResult
 } from './utils/pdfExport';
+import { downloadEpub } from './utils/epubExport';
+import { applySmartTypographyToDoc } from './utils/smartTypography';
+import {
+  countBlocksWords,
+  dayKey,
+  loadHabitState,
+  recordDayCount,
+  saveHabitState,
+  writingSummary,
+  type WritingHabitState
+} from './utils/writingStats';
 import {
   createDefaultConfig,
   createEmptyDoc,
@@ -40,6 +51,7 @@ import { OutlinePanel } from './components/OutlinePanel';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
+import { WritingGoalBar } from './components/WritingGoalBar';
 import { TextbookRenderer, type RendererEditingHooks } from './components/TextbookRenderer';
 
 /** Theme + font each example chapter opens with. */
@@ -154,6 +166,8 @@ export default function App() {
   const [sheetOpen, setSheetOpen] = useState(false);
   const [emptyTyping, setEmptyTyping] = useState(false);
   const [resetKey, setResetKey] = useState(0);
+  const [habit, setHabit] = useState<WritingHabitState>(() => loadHabitState());
+  const [previewDevice, setPreviewDevice] = useState<'pages' | 'tablet' | 'phone'>('pages');
 
   const [fitMode, setFitMode] = useState(true);
   const [manualZoom, setManualZoom] = useState(100);
@@ -225,6 +239,37 @@ export default function App() {
     () => (selectedBlockId ? blocks.find((b) => b.id === selectedBlockId) || null : null),
     [blocks, selectedBlockId]
   );
+
+  /* ------------------------------------------------------------------ */
+  /* Writing stats: word count, reading time, daily goal and streak      */
+  /* ------------------------------------------------------------------ */
+
+  const blockWords = useMemo(
+    () => countBlocksWords(blocks.filter((block) => block.type !== 'toc')),
+    [blocks]
+  );
+  const todayKey = dayKey(new Date());
+  const writingInfo = writingSummary(habit, todayKey, blockWords);
+
+  // Keep the highest word count of each day, so daily progress and streak work.
+  useEffect(() => {
+    if (blockWords <= 0) return;
+    setHabit((prev) => {
+      const next = recordDayCount(prev, todayKey, blockWords);
+      if (next === prev) return prev;
+      saveHabitState(next);
+      return next;
+    });
+  }, [blockWords, todayKey]);
+
+  const handleGoalChange = (goal: number) => {
+    const safe = Math.min(10000, Math.max(1, Math.round(goal || 1)));
+    setHabit((prev) => {
+      const next = { ...prev, dailyGoal: safe };
+      saveHabitState(next);
+      return next;
+    });
+  };
 
   /* ------------------------------------------------------------------ */
   /* Refs mirrored each render for event handlers                        */
@@ -709,6 +754,7 @@ export default function App() {
       setSheetOpen(false);
     } else {
       setFitMode(true);
+      setPreviewDevice('pages');
     }
   }, [isDesktop]);
 
@@ -796,6 +842,51 @@ export default function App() {
     }
   };
 
+  /** Smart quotes and dashes for the whole working document (undoable). */
+  const handleSmartQuotes = () => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    const current = docRef.current;
+    const next = applySmartTypographyToDoc(current);
+    if (next === current) {
+      showNotice('No straight quotes to change in this chapter.');
+      return;
+    }
+    updateDoc(next, true);
+    showNotice('Smart quotes applied. Undo brings the old text back.');
+  };
+
+  /** Reflowable EPUB for e-readers: same chapter words, simple styles. */
+  const handleExportEpub = async () => {
+    if (isExporting) return;
+    const active = document.activeElement as HTMLElement | null;
+    const editingNow = Boolean(editingBlockIdRef.current) || Boolean(editingMeta);
+    if (active && typeof active.blur === 'function' && (isTypingTarget(active) || editingNow)) {
+      active.blur();
+    }
+    await new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
+    });
+    await new Promise((resolve) => setTimeout(resolve, 80));
+    const nowDoc = docRef.current;
+    if (!nowDoc.rawText.trim() && nowDoc.extraBlocks.every(isEmptyExtraBlock)) {
+      showNotice('Your chapter is empty — type or paste some text before exporting.');
+      return;
+    }
+    try {
+      const filename = downloadEpub({
+        title: activeMetadata.chapterTitle || 'Untitled chapter',
+        chapterNumber: activeMetadata.chapterNumber,
+        chapterSubtitle: activeMetadata.chapterSubtitle,
+        blocks: blocksRef.current
+      });
+      showNotice(`EPUB downloaded: ${filename}`);
+    } catch (err) {
+      console.error('EPUB export failed:', err);
+      showNotice('EPUB export failed. Please try again.');
+    }
+  };
+
   /* ------------------------------------------------------------------ */
   /* Derived display values                                              */
   /* ------------------------------------------------------------------ */
@@ -825,6 +916,9 @@ export default function App() {
 
   const drawerFooter = (
     <div className="p-3 space-y-3">
+      <div className="flex justify-center text-[11px] text-neutral-500">
+        <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
+      </div>
       <div>
         <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
           Examples
@@ -861,6 +955,21 @@ export default function App() {
         >
           New document
         </button>
+        <button
+          type="button"
+          onClick={() => void handleExportEpub()}
+          disabled={isExporting}
+          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+        >
+          Export EPUB
+        </button>
+        <button
+          type="button"
+          onClick={handleSmartQuotes}
+          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+        >
+          Smart quotes
+        </button>
       </div>
     </div>
   );
@@ -896,6 +1005,8 @@ export default function App() {
         onImportClick={handleImportClick}
         onNewDocument={handleNewDocument}
         onExportPdf={handleExportPdf}
+        onExportEpub={() => void handleExportEpub()}
+        onSmartQuotes={handleSmartQuotes}
         isExporting={isExporting}
         exportProgress={exportProgress}
         isImporting={isImporting}
@@ -930,6 +1041,7 @@ export default function App() {
             onPageCountChange={setPreviewPageCount}
             onBlockTypeChoice={handleBlockTypeChoice}
             editing={editingHooks}
+            previewDevice={previewDevice}
             isEmptyDoc={isEmptyDoc}
             resetKey={resetKey}
             onEmptyDraftCommit={handleEmptyDraftCommit}
@@ -942,9 +1054,36 @@ export default function App() {
           {/* Desktop status bar: page count + zoom */}
           {isDesktop && (
             <footer className="shrink-0 h-8 px-4 flex items-center justify-center gap-3 bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
+              <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
+              <span aria-hidden="true">·</span>
               <span data-testid="page-count" data-preview-pages={previewPageCount} data-staging-pages={stagingPageCount}>
                 {shownPageCount} page{shownPageCount === 1 ? '' : 's'}
               </span>
+              <span aria-hidden="true">·</span>
+              <div className="flex items-center gap-1" role="group" aria-label="Preview device">
+                {(
+                  [
+                    { id: 'pages', label: 'Pages', title: 'Print pages' },
+                    { id: 'tablet', label: 'Tablet', title: 'Tablet preview' },
+                    { id: 'phone', label: 'Phone', title: 'Phone preview' }
+                  ] as const
+                ).map((device) => (
+                  <button
+                    key={device.id}
+                    type="button"
+                    onClick={() => setPreviewDevice(device.id)}
+                    aria-pressed={previewDevice === device.id}
+                    title={device.title}
+                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                      previewDevice === device.id
+                        ? 'font-bold text-neutral-900 bg-neutral-100'
+                        : 'hover:text-neutral-900 hover:bg-neutral-50'
+                    }`}
+                  >
+                    {device.label}
+                  </button>
+                ))}
+              </div>
               <span aria-hidden="true">·</span>
               <button
                 type="button"

@@ -1809,6 +1809,15 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 />
               </Section>
 
+              <Section title="Table of Contents">
+                <ToggleRow
+                  label="Automatic table of contents"
+                  hint="Adds a contents list with page numbers and links at the start of the chapter"
+                  checked={Boolean(config.showTableOfContents)}
+                  onChange={(v) => handleUpdate({ showTableOfContents: v })}
+                />
+              </Section>
+
               <Section title="Page Margins (mm)">
                 <div className="grid grid-cols-4 gap-2">
                   <NumberField

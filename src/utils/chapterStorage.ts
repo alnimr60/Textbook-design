@@ -49,6 +49,7 @@ export function createDefaultConfig(): TextbookConfig {
     enableSectionNumbers: true,
     textAlignment: 'justify',
     showDecorators: true,
+    showTableOfContents: false,
     boxes: {},
     layout: { ...DEFAULT_LAYOUT_SETTINGS }
   };
@@ -164,6 +165,7 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
       'superscript'
     ) as TextbookConfig['citationStyle'],
     accentColor: typeof input.accentColor === 'string' ? input.accentColor : undefined,
+    showTableOfContents: input.showTableOfContents === true,
     styleOverrides,
     boxes,
     layout: sanitizeLayoutSettings(input.layout)

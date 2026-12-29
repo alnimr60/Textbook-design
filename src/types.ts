@@ -66,7 +66,15 @@ export type BlockType =
   | 'code'
   | 'footnote'
   | 'references'
+  | 'toc'
   | 'image';
+
+export interface TocEntry {
+  /** Source block id of the heading. */
+  blockId: string;
+  label: string;
+  level: 1 | 2 | 3;
+}
 
 export interface FlowChartNode {
   id: string;
@@ -258,6 +266,8 @@ export interface ParsedBlock {
   pageBreakBefore?: boolean;
   /** Keep this block on the same page as the start of the block that follows it. */
   keepWithNext?: boolean;
+  /** Entries of a generated table-of-contents block. */
+  tocEntries?: TocEntry[];
 }
 
 export interface ChapterMetadata {
@@ -406,6 +416,8 @@ export interface TextbookConfig {
   paperTone?: PaperTone;
   tableStyle?: TableStyle;
   citationStyle?: CitationStyle;
+  /** Add an automatic table of contents with page numbers at the start of the chapter. */
+  showTableOfContents?: boolean;
   styleOverrides?: StyleOverrides;
   /** Callout box behaviour and per-box settings. */
   boxes?: BoxSettings;

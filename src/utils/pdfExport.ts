@@ -1862,7 +1862,7 @@ function drawPdfAnchorLinks(pdfDoc: PDFDocument, sheets: PdfAnchorSheet[]): void
     const els = Array.from(entry.sheet.querySelectorAll<HTMLElement>('[id]'));
     for (const el of els) {
       const id = el.id;
-      if (!id || !id.startsWith('ref-') || targets.has(id)) continue;
+      if (!id || !(id.startsWith('ref-') || id.startsWith('h-')) || targets.has(id)) continue;
       if (el.closest('.no-print')) continue;
       const rect = el.getBoundingClientRect();
       if (rect.width < 1 || rect.height < 1) continue;

@@ -7,6 +7,7 @@ import {
   Loader2,
   Menu,
   Redo2,
+  Sparkles,
   Undo2,
   Upload
 } from 'lucide-react';
@@ -31,6 +32,8 @@ export interface TopBarProps {
   onImportClick: () => void;
   onNewDocument: () => void;
   onExportPdf: () => void;
+  onExportEpub: () => void;
+  onSmartQuotes: () => void;
   isExporting: boolean;
   exportProgress: ExportProgressInfo | null;
   isImporting: boolean;
@@ -52,6 +55,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   onImportClick,
   onNewDocument,
   onExportPdf,
+  onExportEpub,
+  onSmartQuotes,
   isExporting,
   exportProgress,
   isImporting
@@ -193,6 +198,16 @@ export const TopBar: React.FC<TopBarProps> = ({
 
         <button
           type="button"
+          onClick={onSmartQuotes}
+          title="Change straight quotes to curly quotes, ... to …, and -- to dashes"
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
+        >
+          <Sparkles className="w-3.5 h-3.5" />
+          <span>Smart quotes</span>
+        </button>
+
+        <button
+          type="button"
           onClick={onImportClick}
           disabled={isImporting}
           title="Import a .docx, .md or .txt file"
@@ -225,6 +240,17 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Download className="w-3.5 h-3.5" />
           )}
           <span>{exportLabel}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onExportEpub}
+          disabled={isExporting}
+          title="Export a reflowable EPUB e-book"
+          className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-neutral-200 text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:bg-neutral-50 disabled:opacity-50 cursor-pointer transition-colors"
+        >
+          <BookOpen className="w-3.5 h-3.5" />
+          <span>EPUB</span>
         </button>
       </div>
 

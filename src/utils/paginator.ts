@@ -252,7 +252,8 @@ export function estimateBlockHeight(
       return Math.max(180, 115 + maxTreeH);
     }
 
-    case 'references': {
+    case 'references':
+    case 'toc': {
       const items = block.items || [];
       let total = block.title ? 44 : 10;
       for (const item of items) {
@@ -474,7 +475,7 @@ function trySplitReferences(
   fontSize: string,
   measuredMetrics?: MeasuredLayoutMetrics
 ): { part1: ParsedBlock; part2: ParsedBlock } | null {
-  if (block.type !== 'references') return null;
+  if (block.type !== 'references' && block.type !== 'toc') return null;
   const items = block.items || [];
   if (items.length < 2) return null;
 
@@ -517,7 +518,8 @@ function trySplitReferences(
       sourceItemOffset: offset,
       measuredHeightOverride: measuredItems ? accumulatedHeight : undefined,
       items: part1Items,
-      rawText: part1Items.join('\n')
+      rawText: part1Items.join('\n'),
+      tocEntries: block.tocEntries ? block.tocEntries.slice(0, splitIndex) : undefined
     };
     const part2: ParsedBlock = {
       ...block,
@@ -526,7 +528,8 @@ function trySplitReferences(
       sourceItemOffset: offset + splitIndex,
       title: '',
       items: part2Items,
-      rawText: part2Items.join('\n')
+      rawText: part2Items.join('\n'),
+      tocEntries: block.tocEntries ? block.tocEntries.slice(splitIndex) : undefined
     };
     if (measuredItems) {
       let part2Height = 10;
@@ -1080,7 +1083,11 @@ function splitBlockOnce(
   measuredMetrics: MeasuredLayoutMetrics | undefined,
   layoutSettings: LayoutSettings
 ): { part1: ParsedBlock; part2: ParsedBlock } | null {
-  if (block.type === 'references' && layoutSettings.splitLists && availableHeight >= 36) {
+  if (
+    (block.type === 'references' || block.type === 'toc') &&
+    layoutSettings.splitLists &&
+    availableHeight >= 36
+  ) {
     return trySplitReferences(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
   }
   if (block.type === 'hierarchy-tree' && layoutSettings.splitTrees && availableHeight >= 90) {
@@ -1181,7 +1188,7 @@ export function paginateBlocks(
       const items = b.nestedListItems || b.items;
       return items && items.length > 0;
     }
-    if (b.type === 'references') {
+    if (b.type === 'references' || b.type === 'toc') {
       return Boolean(b.items && b.items.length > 0);
     }
     return true;

@@ -31,6 +31,8 @@ export interface WorkspaceCanvasProps {
   onPageCountChange: (count: number) => void;
   onBlockTypeChoice?: (overrideKey: string, choice: BlockTypeChoice) => void;
   editing: RendererEditingHooks;
+  /** 'pages' shows the print pages; 'tablet' and 'phone' show a fluid device preview. */
+  previewDevice: 'pages' | 'tablet' | 'phone';
   isEmptyDoc: boolean;
   /** Bumped whenever the document is replaced (new/sample/paste/import); clears any half-typed empty-state draft. */
   resetKey: number;
@@ -103,6 +105,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onPageCountChange,
   onBlockTypeChoice,
   editing,
+  previewDevice,
   isEmptyDoc,
   resetKey,
   onEmptyDraftCommit,
@@ -190,6 +193,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         config.showDecorators,
         config.tableStyle,
         config.citationStyle,
+        config.showTableOfContents ? '1' : '0',
         config.styleOverrides,
         config.boxes,
         config.layout,
@@ -229,7 +233,8 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
     return () => {
       ro?.disconnect();
     };
-  }, [contentVersion]);
+    // previewDevice remounts contentRef (device preview -> pages), so measure again.
+  }, [contentVersion, previewDevice]);
 
   /* ------------------------------------------------------------------ */
   /* Phone: keep the block being edited in view when zoom flips to 100%  */
@@ -410,6 +415,23 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         className="h-full w-full overflow-auto overscroll-contain focus:outline-none"
         style={{ padding: isPhone ? '12px 8px 36px' : '28px 28px 48px' }}
       >
+        {!isEmptyDoc && previewDevice !== 'pages' ? (
+          <div
+            className="mx-auto w-full"
+            style={{ maxWidth: previewDevice === 'phone' ? 390 : 768 }}
+            data-device-preview={previewDevice}
+          >
+            <TextbookRenderer
+              metadata={metadata}
+              blocks={blocks}
+              config={config}
+              mode="fluid-mobile"
+            />
+            <p className="mt-3 text-center text-[11px] text-neutral-500">
+              {previewDevice === 'phone' ? 'Phone' : 'Tablet'} preview · switch to Pages to edit
+            </p>
+          </div>
+        ) : (
         <div
           className="mx-auto shrink-0"
           style={{
@@ -530,6 +552,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
             </div>
           </div>
         </div>
+        )}
       </div>
     </div>
   );

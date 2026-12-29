@@ -41,6 +41,7 @@ const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
   code: 'Code block',
   footnote: 'Footnote',
   references: 'References',
+  toc: 'Table of contents',
   image: 'Image'
 };
 

@@ -53,6 +53,7 @@ import { BlockInlineEditor } from './BlockInlineEditor';
 import { MathExpression } from './MathExpression';
 import { EditableText } from './EditableText';
 import { extractReferenceSection, splitReferenceLinks } from '../utils/references';
+import { collectTocEntries, withTocBlock } from '../utils/toc';
 
 export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
 
@@ -609,10 +610,13 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const firstBlock = blocks[0];
   const isTopEpigraph = firstBlock && firstBlock.type === 'quote';
   // A references section becomes one `references` block so citations can link to its entries.
+  // An optional table of contents is added as one `toc` block at the top of the body.
   const bodyBlocks = useMemo(() => {
     const rawBodyBlocks = isTopEpigraph ? blocks.slice(1) : blocks;
-    return extractReferenceSection(rawBodyBlocks).blocks;
-  }, [blocks, isTopEpigraph]);
+    const withRefs = extractReferenceSection(rawBodyBlocks).blocks;
+    const tocEntries = collectTocEntries(withRefs);
+    return withTocBlock(withRefs, tocEntries, Boolean(config.showTableOfContents));
+  }, [blocks, isTopEpigraph, config.showTableOfContents]);
 
   const fontSizeClass = 'tb-body-type';
 
@@ -660,7 +664,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           b.stepNumber,
           b.imageSrc,
           b.imageAlt,
-          b.imageCaption
+          b.imageCaption,
+          b.tocEntries
         ])
       )
       .join('|');
@@ -677,6 +682,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
       config.showDecorators ? '1' : '0',
       config.tableStyle || 'booktabs',
       config.citationStyle || 'superscript',
+      config.showTableOfContents ? '1' : '0',
       styleOverrideSignature(config),
       metadata.chapterNumber,
       metadata.chapterTitle,
@@ -797,6 +803,22 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
   const totalPages = pages.length;
 
+  // Page number of each heading, used by the table-of-contents block.
+  const tocPageMap = useMemo(() => {
+    const headingIds = new Set(collectTocEntries(bodyBlocks).map((entry) => entry.blockId));
+    const map: Record<string, number> = {};
+    if (headingIds.size === 0) return map;
+    for (const page of pages) {
+      for (const block of page.blocks) {
+        const sourceId = block.sourceId || block.id;
+        if (headingIds.has(sourceId) && map[sourceId] === undefined) {
+          map[sourceId] = page.pageNumber;
+        }
+      }
+    }
+    return map;
+  }, [pages, bodyBlocks]);
+
   useEffect(() => {
     onPageCountChange?.(totalPages);
   }, [totalPages, onPageCountChange]);
@@ -915,7 +937,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
   // Plain block rendering; staging/export renders stay pixel-identical to the preview.
   const renderPreviewBlock = (block: ParsedBlock, idx: number, isFluid = false): React.ReactNode => {
-    return renderBlock(block, config, docStyle, idx, isFluid);
+    return renderBlock(block, config, docStyle, idx, isFluid, true, tocPageMap);
   };
 
   // Fluid Mobile Stream Mode
@@ -1119,7 +1141,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         >
           {bodyBlocks.map((block, idx) => (
             <div key={block.id || idx} data-measure-block={block.id} className="flow-root">
-              {renderBlock(block, config, docStyle, idx, false, false)}
+              {renderBlock(block, config, docStyle, idx, false, false, tocPageMap)}
             </div>
           ))}
         </div>
@@ -2970,8 +2992,10 @@ function renderBlock(
   docStyle: ResolvedDocumentStyle,
   index: number,
   isMobileFluid = false,
-  /** False inside the hidden measure mirror, so its copies never take the #ref-N anchor. */
-  useAnchorIds = true
+  /** False inside the hidden measure mirror, so its copies never take the #ref-N or #h-N anchor. */
+  useAnchorIds = true,
+  /** Page number of each heading block id, for the table-of-contents block. */
+  tocPages?: Record<string, number>
 ) {
   const theme = docStyle.theme;
   const headingFont = docStyle.headingFont;
@@ -3040,6 +3064,7 @@ function renderBlock(
       const hStyle = headingToCss(headingToken);
       return (
         <div
+          id={useAnchorIds ? `h-${block.sourceId || block.id}` : undefined}
           className="my-4 avoid-break-after avoid-break-inside [break-inside:avoid]"
           data-block-type={block.type}
         >
@@ -3061,6 +3086,7 @@ function renderBlock(
     case 'heading-3': {
       return (
         <h3
+          id={useAnchorIds ? `h-${block.sourceId || block.id}` : undefined}
           className="font-bold mt-3 mb-1 avoid-break-after [break-inside:avoid]"
           style={headingToCss(docStyle.heading3)}
           data-block-type={block.type}
@@ -3524,6 +3550,63 @@ function renderBlock(
             );
           })}
         </div>
+      );
+    }
+
+    case 'toc': {
+      const entries = block.tocEntries || [];
+      if (entries.length === 0) return null;
+      return (
+        <nav
+          className={fontSizeClass}
+          data-block-type="toc"
+          aria-label={block.title || 'Table of contents'}
+        >
+          {block.title && (
+            <div
+              className="flex items-center gap-2 my-4 pl-2.5 border-l-4 [break-inside:avoid]"
+              style={{ borderColor: theme.primaryColor }}
+            >
+              <h2 className="font-bold" style={headingToCss(docStyle.heading2)}>
+                {block.title}
+              </h2>
+            </div>
+          )}
+          <div className="my-2.5 space-y-1 tb-body-color font-serif">
+            {entries.map((entry, i) => {
+              const pageNo = tocPages?.[entry.blockId];
+              return (
+                <div
+                  key={`${entry.blockId}-${i}`}
+                  data-measure-list-item={i}
+                  className="flex items-baseline gap-2 leading-relaxed [break-inside:avoid] pl-0.5"
+                  style={{ paddingLeft: `${(Math.max(1, entry.level) - 1) * 14}px` }}
+                >
+                  <a
+                    href={`#h-${entry.blockId}`}
+                    className="flex-1 flex items-baseline gap-1.5 no-underline hover:opacity-80 cursor-pointer"
+                    style={{ color: docStyle.bodyTextColor }}
+                  >
+                    <span className={entry.level === 1 ? 'font-bold' : 'font-medium'}>
+                      {entry.label}
+                    </span>
+                    <span
+                      aria-hidden="true"
+                      className="flex-1 border-b border-dotted min-w-[12px]"
+                      style={{ borderColor: theme.borderColor }}
+                    />
+                  </a>
+                  <span
+                    className="shrink-0 font-sans font-semibold tabular-nums text-[0.82em]"
+                    style={{ color: theme.primaryColor }}
+                  >
+                    {pageNo !== undefined ? pageNo : ''}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+        </nav>
       );
     }
 
