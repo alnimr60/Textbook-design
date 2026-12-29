@@ -21,6 +21,8 @@ export type PageFormat = 'A4' | 'Letter' | 'Textbook' | 'CrownQuarto' | 'TradePa
 export type PaperTone = 'pure-white' | 'warm-ivory' | 'natural-cream' | 'cool-slate' | 'obsidian-night';
 export type TableStyle = 'booktabs' | 'striped' | 'minimal';
 
+export type DividerStyle = 'ornament' | 'stars' | 'dots' | 'rule' | 'blank';
+
 export type ColumnLayout = 'two-column' | 'single-column' | 'margin-layout';
 
 export type PageOrientation = 'portrait' | 'landscape';
@@ -67,6 +69,8 @@ export type BlockType =
   | 'footnote'
   | 'references'
   | 'toc'
+  | 'title-page'
+  | 'back-page'
   | 'image';
 
 export interface TocEntry {
@@ -397,6 +401,8 @@ export interface LayoutSettings {
   splitQuestions: boolean;
   /** Let a long card (stat, step, formula) continue on the next page. */
   splitCards: boolean;
+  /** Do not leave a single line of a split paragraph alone at a page edge. */
+  avoidWidows?: boolean;
 }
 
 export interface TextbookConfig {
@@ -418,6 +424,17 @@ export interface TextbookConfig {
   citationStyle?: CitationStyle;
   /** Add an automatic table of contents with page numbers at the start of the chapter. */
   showTableOfContents?: boolean;
+  /** Add a title page (book or author name) before the chapter. */
+  showTitlePage?: boolean;
+  titlePageName?: string;
+  /** Add a closing page (for example About the author) after the chapter. */
+  backPageEnabled?: boolean;
+  backPageTitle?: string;
+  backPageText?: string;
+  /** Mark used for divider (scene break) blocks. */
+  dividerStyle?: DividerStyle;
+  /** Mirror left and right margins on even pages, as in a bound book. */
+  mirrorMargins?: boolean;
   styleOverrides?: StyleOverrides;
   /** Callout box behaviour and per-box settings. */
   boxes?: BoxSettings;

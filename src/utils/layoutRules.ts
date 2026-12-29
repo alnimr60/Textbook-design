@@ -10,7 +10,8 @@ export const DEFAULT_LAYOUT_SETTINGS: LayoutSettings = {
   splitBoxes: true,
   splitTables: true,
   splitQuestions: true,
-  splitCards: true
+  splitCards: true,
+  avoidWidows: true
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -31,7 +32,8 @@ export function sanitizeLayoutSettings(input: unknown): LayoutSettings {
     splitBoxes: input.splitBoxes !== false,
     splitTables: input.splitTables !== false,
     splitQuestions: input.splitQuestions !== false,
-    splitCards: input.splitCards !== false
+    splitCards: input.splitCards !== false,
+    avoidWidows: input.avoidWidows !== false
   };
 }
 
@@ -51,6 +53,7 @@ export function resolveLayoutSettings(config: Pick<TextbookConfig, 'layout'>): L
     splitBoxes: saved.splitBoxes !== false,
     splitTables: saved.splitTables !== false,
     splitQuestions: saved.splitQuestions !== false,
-    splitCards: saved.splitCards !== false
+    splitCards: saved.splitCards !== false,
+    avoidWidows: saved.avoidWidows !== false
   };
 }

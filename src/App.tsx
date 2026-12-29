@@ -874,11 +874,29 @@ export default function App() {
       return;
     }
     try {
+      const epubConfig = configRef.current;
+      const backText = (epubConfig.backPageText || '').trim();
       const filename = downloadEpub({
         title: activeMetadata.chapterTitle || 'Untitled chapter',
         chapterNumber: activeMetadata.chapterNumber,
         chapterSubtitle: activeMetadata.chapterSubtitle,
-        blocks: blocksRef.current
+        blocks: blocksRef.current,
+        author: (epubConfig.titlePageName || '').trim() || undefined,
+        dividerStyle: epubConfig.dividerStyle,
+        titlePage: epubConfig.showTitlePage
+          ? {
+              title: activeMetadata.chapterTitle || '',
+              subtitle: activeMetadata.chapterSubtitle || '',
+              name: (epubConfig.titlePageName || '').trim()
+            }
+          : undefined,
+        backPage:
+          epubConfig.backPageEnabled && backText
+            ? {
+                title: (epubConfig.backPageTitle || '').trim() || 'About the Author',
+                text: backText
+              }
+            : undefined
       });
       showNotice(`EPUB downloaded: ${filename}`);
     } catch (err) {

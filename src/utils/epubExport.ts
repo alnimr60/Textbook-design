@@ -1,6 +1,7 @@
-import { ParsedBlock, TocEntry } from '../types';
+import { DividerStyle, ParsedBlock, TocEntry } from '../types';
 import { collectTocEntries } from './toc';
 import { extractReferenceSection, splitReferenceLinks } from './references';
+import { dividerPlainText } from './frontMatter';
 
 export interface EpubInput {
   title: string;
@@ -8,6 +9,12 @@ export interface EpubInput {
   chapterSubtitle?: string;
   author?: string;
   blocks: ParsedBlock[];
+  /** Mark used for divider (scene break) blocks. */
+  dividerStyle?: DividerStyle;
+  /** Optional title page content. */
+  titlePage?: { title: string; subtitle?: string; name?: string };
+  /** Optional closing page content. */
+  backPage?: { title: string; text: string };
 }
 
 export interface EpubFile {
@@ -112,7 +119,11 @@ function referenceTextToXhtml(text: string): string {
     .join('');
 }
 
-function blockToXhtml(block: ParsedBlock, referenceNumbers: Set<string>): string {
+function blockToXhtml(
+  block: ParsedBlock,
+  referenceNumbers: Set<string>,
+  dividerStyle?: DividerStyle
+): string {
   const inline = (text?: string) => inlineToXhtml(text || '', referenceNumbers);
   const headingId = (b: ParsedBlock) => `h-${b.sourceId || b.id}`;
   switch (block.type) {
@@ -220,8 +231,12 @@ function blockToXhtml(block: ParsedBlock, referenceNumbers: Set<string>): string
             block.flowChartData.branches
           )}</div>`
         : '';
-    case 'divider':
-      return '<hr class="divider"/>';
+    case 'divider': {
+      if (dividerStyle === 'rule') return '<hr class="divider"/>';
+      const mark = dividerPlainText(dividerStyle);
+      if (!mark) return '<div class="divider blank"></div>';
+      return `<p class="divider ornament">${escapeXml(mark)}</p>`;
+    }
     case 'code':
       return `<pre><code>${escapeXml(block.rawText || '')}</code></pre>`;
     case 'footnote':
@@ -306,6 +321,12 @@ figure { margin: 1em 0; text-align: center; }
 figure img { max-width: 100%; }
 figcaption, .footnote { font-size: 0.85em; color: #555; }
 .divider { border: none; border-top: 1px solid #ccc; margin: 1.2em auto; width: 40%; }
+.divider.ornament { border: none; text-align: center; letter-spacing: 0.35em; color: #888; }
+.divider.blank { height: 1.2em; }
+.title-page { text-align: center; margin: 3em 0; }
+.title-page h1 { font-size: 1.8em; }
+.title-page-name { margin-top: 2em; text-transform: uppercase; letter-spacing: 0.15em; font-size: 0.9em; }
+.back-page { margin-top: 3em; }
 .columns { display: flex; gap: 1em; }
 .answer, .explanation { font-size: 0.9em; }
 `;
@@ -317,7 +338,7 @@ export function buildEpubFiles(input: EpubInput, modifiedIso?: string): EpubFile
   const referenceNumbers = new Set(withRefs.entries.map((entry) => entry.number));
   const tocEntries = collectTocEntries(withRefs.blocks);
   const body = withRefs.blocks
-    .map((block) => blockToXhtml(block, referenceNumbers))
+    .map((block) => blockToXhtml(block, referenceNumbers, input.dividerStyle))
     .filter(Boolean)
     .join('\n');
 
@@ -329,6 +350,20 @@ export function buildEpubFiles(input: EpubInput, modifiedIso?: string): EpubFile
     ? `<p class="chapter-subtitle">${escapeXml(input.chapterSubtitle)}</p>`
     : '';
 
+  const titlePageXhtml = input.titlePage
+    ? `<section class="title-page">
+${input.titlePage.title ? `<h1>${escapeXml(input.titlePage.title)}</h1>` : ''}
+${input.titlePage.subtitle ? `<p class="chapter-subtitle">${escapeXml(input.titlePage.subtitle)}</p>` : ''}
+${input.titlePage.name ? `<p class="title-page-name">${escapeXml(input.titlePage.name)}</p>` : ''}
+</section>`
+    : '';
+  const backPageXhtml = input.backPage
+    ? `<section class="back-page">
+<h2>${escapeXml(input.backPage.title)}</h2>
+${paragraphsFromText(input.backPage.text || '')}
+</section>`
+    : '';
+
   const chapterXhtml = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE html>
 <html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" lang="en" xml:lang="en">
@@ -338,6 +373,7 @@ export function buildEpubFiles(input: EpubInput, modifiedIso?: string): EpubFile
 <link rel="stylesheet" type="text/css" href="style.css"/>
 </head>
 <body>
+${titlePageXhtml}
 <section class="chapter">
 <header class="chapter-header">
 ${numberLine}
@@ -346,6 +382,7 @@ ${subtitleLine}
 </header>
 ${body}
 </section>
+${backPageXhtml}
 </body>
 </html>
 `;

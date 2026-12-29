@@ -1818,6 +1818,76 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 />
               </Section>
 
+              <Section title="Title Page">
+                <div className="space-y-2">
+                  <ToggleRow
+                    label="Add a title page"
+                    hint="A front page with the title, subtitle and book or author name. No running bars and no page number."
+                    checked={Boolean(config.showTitlePage)}
+                    onChange={(v) => handleUpdate({ showTitlePage: v })}
+                  />
+                  {config.showTitlePage && (
+                    <input
+                      type="text"
+                      value={config.titlePageName || ''}
+                      onChange={(e) => handleUpdate({ titlePageName: e.target.value })}
+                      placeholder="Book or author name"
+                      aria-label="Book or author name"
+                      className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+                    />
+                  )}
+                </div>
+              </Section>
+
+              <Section title="Back Page">
+                <div className="space-y-2">
+                  <ToggleRow
+                    label="Add a closing page"
+                    hint="For example About the author or Also by. Shows on its own page after the chapter."
+                    checked={Boolean(config.backPageEnabled)}
+                    onChange={(v) => handleUpdate({ backPageEnabled: v })}
+                  />
+                  {config.backPageEnabled && (
+                    <>
+                      <input
+                        type="text"
+                        value={config.backPageTitle || ''}
+                        onChange={(e) => handleUpdate({ backPageTitle: e.target.value })}
+                        placeholder="About the Author"
+                        aria-label="Back page title"
+                        className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500"
+                      />
+                      <textarea
+                        value={config.backPageText || ''}
+                        onChange={(e) => handleUpdate({ backPageText: e.target.value })}
+                        placeholder="Write the closing text here. Leave a blank line for a new paragraph."
+                        aria-label="Back page text"
+                        rows={5}
+                        className="w-full text-xs px-3 py-2 rounded-xl border border-neutral-200 bg-white focus:outline-none focus:border-neutral-500 resize-y"
+                      />
+                    </>
+                  )}
+                </div>
+              </Section>
+
+              <Section title="Scene-break Ornament">
+                <PillChoice
+                  value={config.dividerStyle || 'ornament'}
+                  onChange={(id) => handleUpdate({ dividerStyle: id as TextbookConfig['dividerStyle'] })}
+                  columns={3}
+                  options={[
+                    { id: 'ornament', label: '❦ Ornament' },
+                    { id: 'stars', label: '✦ ✦ ✦ Stars' },
+                    { id: 'dots', label: '• • • Dots' },
+                    { id: 'rule', label: '— Rule' },
+                    { id: 'blank', label: 'Blank' }
+                  ]}
+                />
+                <p className="text-[10px] text-neutral-400 mt-1.5">
+                  The mark used for divider blocks (scene breaks).
+                </p>
+              </Section>
+
               <Section title="Page Margins (mm)">
                 <div className="grid grid-cols-4 gap-2">
                   <NumberField
@@ -1860,6 +1930,15 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 >
                   Reset margins to default (12.7 mm / 14.8 mm)
                 </button>
+              </Section>
+
+              <Section title="Facing Pages">
+                <ToggleRow
+                  label="Mirror margins on even pages"
+                  hint="Swaps the left and right margins and running bars on left-hand pages, as in a bound book."
+                  checked={Boolean(config.mirrorMargins)}
+                  onChange={(v) => handleUpdate({ mirrorMargins: v })}
+                />
               </Section>
 
               <Section title="Paper Tone">
@@ -2009,6 +2088,12 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       hint="Lets one paragraph continue on the next page."
                       checked={layoutSettings.splitParagraphs}
                       onChange={(v) => updateLayout({ splitParagraphs: v })}
+                    />
+                    <ToggleRow
+                      label="Avoid widows and orphans"
+                      hint="Keeps at least two lines of a split paragraph on each page. Short paragraphs move whole."
+                      checked={layoutSettings.avoidWidows}
+                      onChange={(v) => updateLayout({ avoidWidows: v })}
                     />
                     <ToggleRow
                       label="Split long lists"

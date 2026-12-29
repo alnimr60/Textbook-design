@@ -50,6 +50,13 @@ export function createDefaultConfig(): TextbookConfig {
     textAlignment: 'justify',
     showDecorators: true,
     showTableOfContents: false,
+    showTitlePage: false,
+    titlePageName: '',
+    backPageEnabled: false,
+    backPageTitle: '',
+    backPageText: '',
+    dividerStyle: 'ornament',
+    mirrorMargins: false,
     boxes: {},
     layout: { ...DEFAULT_LAYOUT_SETTINGS }
   };
@@ -166,6 +173,17 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
     ) as TextbookConfig['citationStyle'],
     accentColor: typeof input.accentColor === 'string' ? input.accentColor : undefined,
     showTableOfContents: input.showTableOfContents === true,
+    showTitlePage: input.showTitlePage === true,
+    titlePageName: typeof input.titlePageName === 'string' ? input.titlePageName : '',
+    backPageEnabled: input.backPageEnabled === true,
+    backPageTitle: typeof input.backPageTitle === 'string' ? input.backPageTitle : '',
+    backPageText: typeof input.backPageText === 'string' ? input.backPageText : '',
+    dividerStyle: oneOf(
+      input.dividerStyle,
+      ['ornament', 'stars', 'dots', 'rule', 'blank'],
+      'ornament'
+    ) as TextbookConfig['dividerStyle'],
+    mirrorMargins: input.mirrorMargins === true,
     styleOverrides,
     boxes,
     layout: sanitizeLayoutSettings(input.layout)

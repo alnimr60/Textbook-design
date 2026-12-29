@@ -266,6 +266,10 @@ export function estimateBlockHeight(
     case 'divider':
       return 32;
 
+    case 'title-page':
+    case 'back-page':
+      return 10000;
+
     case 'footnote':
       return 28;
 
@@ -551,7 +555,8 @@ function trySplitParagraph(
   availableHeight: number,
   isTwoColumn: boolean,
   fontSize: string,
-  measuredMetrics?: MeasuredLayoutMetrics
+  measuredMetrics?: MeasuredLayoutMetrics,
+  avoidWidows = true
 ): { part1: ParsedBlock; part2: ParsedBlock } | null {
   if (block.type !== 'paragraph' && block.type !== 'lead-paragraph') {
     return null;
@@ -603,6 +608,26 @@ function trySplitParagraph(
   }
 
   if (bestSplitWordIndex >= 0) {
+    // Widow and orphan control: a split paragraph keeps at least two lines on each page.
+    // A paragraph with fewer than four lines is never split; it moves to the next page whole.
+    const charsPerLine = isTwoColumn
+      ? fontSize === 'lg' ? 40 : fontSize === 'sm' ? 56 : 46
+      : fontSize === 'lg' ? 92 : fontSize === 'sm' ? 122 : 102;
+    const lineChars = block.type === 'lead-paragraph' ? Math.max(20, charsPerLine - 6) : charsPerLine;
+    const countLines = (value: string) => Math.max(1, Math.ceil(value.length / lineChars));
+    if (avoidWidows) {
+      if (countLines(text) < 4) return null;
+      // Pull words back to the current page until the part on the next page has two lines.
+      while (bestSplitWordIndex > 0) {
+        const rest = words.slice(bestSplitWordIndex + 1).join('').trim();
+        if (countLines(rest) >= 2) break;
+        let next = bestSplitWordIndex - 1;
+        while (next > 0 && words[next].trim() === '') next--;
+        bestSplitWordIndex = next;
+      }
+      const first = words.slice(0, bestSplitWordIndex + 1).join('').trim();
+      if (countLines(first) < 2) return null;
+    }
     const part1Text = words.slice(0, bestSplitWordIndex + 1).join('').trim();
     const part2Text = words.slice(bestSplitWordIndex + 1).join('').trim();
 
@@ -648,7 +673,10 @@ function getMinFollowUpHeight(
   fontSize: string,
   measuredMetrics?: MeasuredLayoutMetrics
 ): number {
-  const nextBlock = queue.find((b) => b.type !== 'divider');
+  // Title and closing pages stand alone, so a heading before them is not an orphan.
+  const nextBlock = queue.find(
+    (b) => b.type !== 'divider' && b.type !== 'title-page' && b.type !== 'back-page'
+  );
   if (!nextBlock) return 0;
 
   const nextHeight = getBlockHeight(nextBlock, isTwoColumn, fontSize, measuredMetrics);
@@ -1105,7 +1133,7 @@ function splitBlockOnce(
     layoutSettings.splitParagraphs &&
     availableHeight >= 32
   ) {
-    return trySplitParagraph(block, availableHeight, isTwoColumn, fontSize, measuredMetrics);
+    return trySplitParagraph(block, availableHeight, isTwoColumn, fontSize, measuredMetrics, layoutSettings.avoidWidows);
   }
   if (availableHeight < 80) return null;
   if ((block.type === 'callout' || block.type === 'quote') && layoutSettings.splitBoxes) {
@@ -1272,6 +1300,20 @@ export function paginateBlocks(
 
     // Never place a decorative divider at the very top of a page
     if (currentPageBlocks.length === 0 && block.type === 'divider') {
+      continue;
+    }
+
+    // The title page and the closing page take one sheet each, with no running bars.
+    // They do not count as the chapter opener, so the first chapter page keeps its header.
+    if (block.type === 'title-page' || block.type === 'back-page') {
+      if (currentPageBlocks.length > 0) {
+        pushPage();
+        currentPageBlocks = [];
+        currentUsedHeight = 0;
+        isFirst = false;
+        currentCapacity = subsequentCapacity;
+      }
+      pages.push({ pageNumber: pages.length + 1, isFirstPage: false, blocks: [block] });
       continue;
     }
 

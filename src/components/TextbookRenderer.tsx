@@ -54,6 +54,7 @@ import { MathExpression } from './MathExpression';
 import { EditableText } from './EditableText';
 import { extractReferenceSection, splitReferenceLinks } from '../utils/references';
 import { collectTocEntries, withTocBlock } from '../utils/toc';
+import { isStandalonePageBlock, resolveDividerLook, withFrontMatter } from '../utils/frontMatter';
 
 export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
 
@@ -615,8 +616,9 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
     const rawBodyBlocks = isTopEpigraph ? blocks.slice(1) : blocks;
     const withRefs = extractReferenceSection(rawBodyBlocks).blocks;
     const tocEntries = collectTocEntries(withRefs);
-    return withTocBlock(withRefs, tocEntries, Boolean(config.showTableOfContents));
-  }, [blocks, isTopEpigraph, config.showTableOfContents]);
+    const withToc = withTocBlock(withRefs, tocEntries, Boolean(config.showTableOfContents));
+    return withFrontMatter(withToc, metadata, config);
+  }, [blocks, isTopEpigraph, config, metadata]);
 
   const fontSizeClass = 'tb-body-type';
 
@@ -683,6 +685,14 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
       config.tableStyle || 'booktabs',
       config.citationStyle || 'superscript',
       config.showTableOfContents ? '1' : '0',
+      config.showTitlePage ? '1' : '0',
+      config.titlePageName || '',
+      config.backPageEnabled ? '1' : '0',
+      config.backPageTitle || '',
+      config.backPageText || '',
+      config.dividerStyle || 'ornament',
+      config.mirrorMargins ? '1' : '0',
+      config.layout?.avoidWidows === false ? '0' : '1',
       styleOverrideSignature(config),
       metadata.chapterNumber,
       metadata.chapterTitle,
@@ -819,6 +829,13 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
     return map;
   }, [pages, bodyBlocks]);
 
+  // The chapter opener (badge, title, subtitle) shows on the first chapter page.
+  // A title page or closing page before it does not take the opener.
+  const openerPageNumber = useMemo(() => {
+    const opener = pages.find((page) => !page.blocks.some((b) => isStandalonePageBlock(b)));
+    return opener ? opener.pageNumber : 1;
+  }, [pages]);
+
   useEffect(() => {
     onPageCountChange?.(totalPages);
   }, [totalPages, onPageCountChange]);
@@ -918,7 +935,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
   /** Preview block renderer: editable shell when editing is on, plain otherwise. */
   const renderPageBlock = (block: ParsedBlock, idx: number): React.ReactNode => {
-    if (!editing) return renderPreviewBlock(block, idx);
+    // Title page and closing page are generated from the design settings, not edited in place.
+    if (!editing || isStandalonePageBlock(block)) return renderPreviewBlock(block, idx);
     const sourceId = block.sourceId || block.id;
     const sourceBlock = sourceById.get(sourceId);
     return (
@@ -1178,8 +1196,14 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
       </div>
 
       {pages.map((page) => {
-        const isFirstPage = page.pageNumber === 1;
-        const showOverflowWarning = Boolean(editing && (page.overflowPx || 0) > 1);
+        const isStandalonePage = page.blocks.some((b) => isStandalonePageBlock(b));
+        const isFirstPage = !isStandalonePage && page.pageNumber === openerPageNumber;
+        // Facing pages: on even (left-hand) pages the side margins and running bars swap sides.
+        const flipSides = Boolean(config.mirrorMargins) && page.pageNumber % 2 === 0 && !isStandalonePage;
+        const pageSheetPadding = flipSides
+          ? `${margins.top}px ${margins.left}px ${margins.bottom}px ${margins.right}px`
+          : pagePadding;
+        const showOverflowWarning = Boolean(editing && !isStandalonePage && (page.overflowPx || 0) > 1);
 
         return (
           <div key={page.pageNumber} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
@@ -1196,13 +1220,13 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             className="textbook-page-sheet bg-white rounded-sm shadow-xl shadow-black/10 border border-[#D4D4CC] relative flex flex-col justify-between print:shadow-none! print:border-none!"
             style={{
               ...cssVars,
-              ...({ '--tb-page-bg': paperBg, '--tb-page-padding': pagePadding } as React.CSSProperties),
+              ...({ '--tb-page-bg': paperBg, '--tb-page-padding': pageSheetPadding } as React.CSSProperties),
               width: `${dimensions.width}px`,
               minHeight: `${dimensions.height}px`,
               height: `${dimensions.height}px`,
               maxHeight: `${dimensions.height}px`,
               boxSizing: 'border-box',
-              padding: pagePadding,
+              padding: pageSheetPadding,
               backgroundColor: paperBg,
               color: docStyle.bodyTextColor,
               fontFamily: bodyFont,
@@ -1215,7 +1239,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             <WatermarkLayer style={docStyle} headingFont={headingFont} />
 
             {/* Top Running Header */}
-            {config.enableRunningHeader && (() => {
+            {config.enableRunningHeader && !isStandalonePage && (() => {
               const autoLabel = isFirstPage
                 ? metadata.chapterNumber
                 : `${metadata.chapterNumber} • ${metadata.chapterTitle}`;
@@ -1224,7 +1248,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                 headerLabel.length > 62 ? `${headerLabel.slice(0, 60).trim()}…` : headerLabel;
               return (
                 <div
-                  className="relative flex items-center justify-between gap-4 border-b pb-2 pt-0.5 mb-4 leading-normal uppercase tracking-widest font-sans shrink-0"
+                  className={`relative flex items-center justify-between gap-4 border-b pb-2 pt-0.5 mb-4 leading-normal uppercase tracking-widest font-sans shrink-0 ${flipSides ? 'flex-row-reverse' : ''}`}
                   style={{
                     fontSize: `${docStyle.header.fontSize}px`,
                     color: docStyle.header.color,
@@ -1389,9 +1413,13 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   editing ? 'overflow-visible' : 'overflow-hidden'
                 } ${
                   config.columnLayout === 'two-column'
-                    ? 'columns-2 gap-7'
+                    ? isStandalonePage
+                      ? 'max-w-2xl mx-auto'
+                      : 'columns-2 gap-7'
                     : config.columnLayout === 'margin-layout'
-                    ? 'max-w-2xl mx-auto pl-4 border-l-2 border-neutral-100'
+                    ? isStandalonePage
+                      ? 'max-w-2xl mx-auto'
+                      : 'max-w-2xl mx-auto pl-4 border-l-2 border-neutral-100'
                     : 'max-w-2xl mx-auto'
                 } ${config.textAlignment === 'justify' ? 'text-justify' : 'text-left'} ${fontSizeClass}`}
               >
@@ -1407,13 +1435,13 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
             </div>
 
             {/* Bottom Running Footer */}
-            {config.enableRunningFooter && (() => {
+            {config.enableRunningFooter && !isStandalonePage && (() => {
               const titleText = metadata.chapterTitle || '';
               const safeFooterTitle =
                 titleText.length > 52 ? `${titleText.slice(0, 50).trim()}…` : titleText;
               return (
                 <div
-                  className="relative mt-auto pt-2 pb-0.5 border-t flex items-center justify-between gap-4 leading-normal font-sans shrink-0"
+                  className={`relative mt-auto pt-2 pb-0.5 border-t flex items-center justify-between gap-4 leading-normal font-sans shrink-0 ${flipSides ? 'flex-row-reverse' : ''}`}
                   style={{
                     fontSize: `${docStyle.footer.fontSize}px`,
                     color: docStyle.footer.color,
@@ -3659,12 +3687,123 @@ function renderBlock(
       );
     }
 
-    case 'divider': {
+    case 'title-page': {
+      const innerHeight = isMobileFluid
+        ? undefined
+        : Math.max(200, docStyle.dimensions.height - docStyle.marginsPx.top - docStyle.marginsPx.bottom);
+      const nameLine = (block.author || '').trim();
       return (
-        <div className="my-3.5 flex items-center justify-center gap-3 text-neutral-400 [break-inside:avoid]">
-          <div className="h-[1px] w-12 bg-neutral-300" />
-          <span className="text-[11px] tracking-widest font-serif font-bold">❦</span>
-          <div className="h-[1px] w-12 bg-neutral-300" />
+        <section
+          className="flex flex-col items-center justify-center text-center"
+          data-block-type="title-page"
+          aria-label="Title page"
+          style={{
+            minHeight: innerHeight,
+            paddingTop: isMobileFluid ? 24 : 0,
+            paddingBottom: isMobileFluid ? 24 : 0
+          }}
+        >
+          {config.showDecorators && (
+            <div className="h-[1px] w-16 mb-6" style={{ backgroundColor: theme.secondaryColor }} />
+          )}
+          {block.source && (
+            <span
+              className="text-[11px] font-bold tracking-[0.25em] uppercase mb-5"
+              style={{ color: theme.primaryColor, fontFamily: headingFont }}
+            >
+              {block.source}
+            </span>
+          )}
+          <h1 className="font-bold mb-3 px-4" style={headingToCss(docStyle.chapterTitle)}>
+            {block.title}
+          </h1>
+          {block.subtitle && (
+            <p
+              className="text-base italic text-neutral-600 max-w-xl mx-auto font-serif px-4"
+              style={{ color: theme.secondaryColor }}
+            >
+              {block.subtitle}
+            </p>
+          )}
+          {nameLine && (
+            <>
+              {config.showDecorators && (
+                <div className="h-[1px] w-16 mt-8 mb-5" style={{ backgroundColor: theme.secondaryColor }} />
+              )}
+              <p
+                className="font-sans text-sm font-semibold tracking-[0.18em] uppercase"
+                style={{ color: theme.primaryColor }}
+              >
+                {nameLine}
+              </p>
+            </>
+          )}
+        </section>
+      );
+    }
+
+    case 'back-page': {
+      const innerHeight = isMobileFluid
+        ? undefined
+        : Math.max(200, docStyle.dimensions.height - docStyle.marginsPx.top - docStyle.marginsPx.bottom);
+      const paragraphs = (block.rawText || '')
+        .split(/\n{2,}/)
+        .map((part) => part.trim())
+        .filter(Boolean);
+      return (
+        <section
+          className={`flex flex-col ${fontSizeClass}`}
+          data-block-type="back-page"
+          aria-label={block.title || 'Back page'}
+          style={{
+            minHeight: innerHeight,
+            paddingTop: isMobileFluid ? 24 : 0,
+            paddingBottom: isMobileFluid ? 24 : 0
+          }}
+        >
+          <div className="w-full max-w-xl mx-auto my-auto text-center">
+            {config.showDecorators && (
+              <div className="h-[1px] w-16 mx-auto mb-5" style={{ backgroundColor: theme.secondaryColor }} />
+            )}
+            {block.title && (
+              <h2 className="font-bold mb-4" style={headingToCss(docStyle.heading1)}>
+                {block.title}
+              </h2>
+            )}
+            <div className="text-left space-y-3 tb-body-color font-serif leading-relaxed">
+              {paragraphs.map((part, i) => (
+                <p key={i}>{renderRichText(part, theme, config.citationStyle)}</p>
+              ))}
+            </div>
+          </div>
+        </section>
+      );
+    }
+
+    case 'divider': {
+      const look = resolveDividerLook(config.dividerStyle);
+      if (!look.mark && !look.showRules) {
+        return <div className="h-6 [break-inside:avoid]" data-block-type="divider" aria-hidden="true" />;
+      }
+      return (
+        <div
+          className="my-3.5 flex items-center justify-center gap-3 text-neutral-400 [break-inside:avoid]"
+          data-block-type="divider"
+          aria-hidden="true"
+        >
+          {look.showRules && <div className="h-[1px] w-12 bg-neutral-300" />}
+          {look.mark && (
+            <span
+              className={`font-serif font-bold ${
+                look.markCount > 1 ? 'text-[12px] tracking-[0.35em]' : 'text-[11px] tracking-widest'
+              }`}
+            >
+              {Array.from({ length: look.markCount }).map((_, i) => (
+                <span key={i}>{look.mark}</span>
+              ))}
+            </span>
+          )}
+          {look.showRules && <div className="h-[1px] w-12 bg-neutral-300" />}
         </div>
       );
     }
