@@ -57,12 +57,18 @@ export function useHistory<T>(initial: T) {
     });
   }, []);
 
+  /** Replaces the current value and clears undo history (used on chapter switch). */
+  const reset = useCallback((next: T) => {
+    setState({ past: [], present: next, future: [] });
+  }, []);
+
   return {
     present: state.present,
     canUndo: state.past.length > 0,
     canRedo: state.future.length > 0,
     update,
     undo,
-    redo
+    redo,
+    reset
   };
 }

@@ -8,6 +8,8 @@ interface OutlinePanelProps {
   onJump: (entry: OutlineEntry) => void;
   /** Desktop sidebar: collapse the outline. */
   onCollapse?: () => void;
+  /** Pinned above the outline (book chapters). */
+  top?: React.ReactNode;
   /** Extra content pinned below the list (phone drawer actions). */
   footer?: React.ReactNode;
 }
@@ -17,12 +19,14 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
   activeKey,
   onJump,
   onCollapse,
+  top,
   footer
 }) => {
   const headingCount = Math.max(0, entries.length - 1);
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
+      {top && <div className="shrink-0 max-h-[55%] overflow-y-auto overscroll-contain">{top}</div>}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-100 shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-neutral-400">

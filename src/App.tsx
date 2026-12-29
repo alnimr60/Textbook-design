@@ -38,16 +38,27 @@ import {
   type WritingHabitState
 } from './utils/writingStats';
 import {
-  createDefaultConfig,
   createEmptyDoc,
-  loadSavedChapter,
-  saveChapter,
+  sanitizeConfig,
   type ChapterDocState
 } from './utils/chapterStorage';
+import {
+  activeChapterOf,
+  bookToBackup,
+  createChapter,
+  loadSavedBook,
+  parseBookBackup,
+  saveBook,
+  withActiveChapter,
+  type BookChapter,
+  type BookState
+} from './utils/bookStorage';
+import { downloadPdfResult, mergeChapterPdfs } from './utils/bookPdf';
 import { useHistory } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { TopBar, type ExportProgressInfo } from './components/TopBar';
 import { OutlinePanel } from './components/OutlinePanel';
+import { BookPanel } from './components/BookPanel';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
@@ -110,6 +121,49 @@ function isSameValue(a: unknown, b: unknown): boolean {
 const ZOOM_MIN = 40;
 const ZOOM_MAX = 200;
 
+/**
+ * Waits for the next paint. A hidden tab pauses animation frames, so a short
+ * timeout also lets the wait finish when frames do not run.
+ */
+function nextPaint(timeoutMs = 120): Promise<void> {
+  return new Promise<void>((resolve) => {
+    let done = false;
+    const finish = () => {
+      if (done) return;
+      done = true;
+      resolve();
+    };
+    const timer = window.setTimeout(finish, timeoutMs);
+    requestAnimationFrame(() => {
+      window.clearTimeout(timer);
+      finish();
+    });
+  });
+}
+
+/** Waits until the hidden staging page list has rebuilt and stopped changing. */
+async function waitForStagingReady(timeoutMs = 6000): Promise<void> {
+  await nextPaint();
+  await nextPaint();
+  const start = performance.now();
+  let lastCount = -1;
+  let stableSince = performance.now();
+  while (performance.now() - start < timeoutMs) {
+    const count = document.querySelectorAll('#staging-textbook-sheet .textbook-page-sheet').length;
+    if (count > 0 && count === lastCount) {
+      if (performance.now() - stableSince >= 250) return;
+    } else {
+      lastCount = count;
+      stableSince = performance.now();
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+}
+
+function chapterHasContent(chapter: BookChapter): boolean {
+  return Boolean(chapter.doc.rawText.trim()) || chapter.doc.extraBlocks.some((b) => !isEmptyExtraBlock(b));
+}
+
 interface AppHistoryState {
   doc: ChapterDocState;
   config: TextbookConfig;
@@ -120,14 +174,18 @@ export default function App() {
   /* Saved state: working document (undoable) + design config            */
   /* ------------------------------------------------------------------ */
 
-  const [boot] = useState(() => loadSavedChapter());
+  const [boot] = useState(() => loadSavedBook());
+  const bootChapter = activeChapterOf(boot);
   const history = useHistory<AppHistoryState>({
-    doc: boot?.doc ?? createEmptyDoc(),
-    config: boot?.config ?? createDefaultConfig()
+    doc: bootChapter.doc,
+    config: bootChapter.config
   });
   const doc = history.present.doc;
   const config = history.present.config;
-  const { update, undo, redo, canUndo, canRedo } = history;
+  const { update, undo, redo, canUndo, canRedo, reset } = history;
+  /** The book: name, ordered chapters and the active chapter id. */
+  const [book, setBook] = useState<BookState>(boot);
+  const activeChapterId = book.activeChapterId;
 
   /** Chapter edits: same Ctrl+Z / Ctrl+Y history as design changes. */
   const updateDoc = (
@@ -184,6 +242,7 @@ export default function App() {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const backupInputRef = useRef<HTMLInputElement | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   /* ------------------------------------------------------------------ */
@@ -279,6 +338,8 @@ export default function App() {
   docRef.current = doc;
   const configRef = useRef(config);
   configRef.current = config;
+  const bookRef = useRef(book);
+  bookRef.current = book;
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
   const editingBlockIdRef = useRef(editingBlockId);
@@ -312,13 +373,14 @@ export default function App() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      saveChapter(doc, config);
+      saveBook(withActiveChapter(bookRef.current, doc, config));
     }, 350);
     return () => window.clearTimeout(timer);
   }, [doc, config]);
 
   useEffect(() => {
-    const flush = () => saveChapter(docRef.current, configRef.current);
+    const flush = () =>
+      saveBook(withActiveChapter(bookRef.current, docRef.current, configRef.current));
     const onVisibility = () => {
       if (document.visibilityState === 'hidden') flush();
     };
@@ -509,6 +571,218 @@ export default function App() {
     setEditingMeta(null);
     setDrawerOpen(false);
     setSheetOpen(false);
+  };
+
+  /* ------------------------------------------------------------------ */
+  /* Book: chapters, book name and backups                               */
+  /* ------------------------------------------------------------------ */
+
+  /** Saves the live chapter into the book object and returns the new state. */
+  const snapshotBook = (): BookState =>
+    withActiveChapter(bookRef.current, docRef.current, configRef.current);
+
+  const applyBook = (next: BookState, persist = true) => {
+    bookRef.current = next;
+    setBook(next);
+    if (persist) saveBook(next);
+  };
+
+  const selectChapter = (id: string, options?: { save?: boolean }) => {
+    const current = bookRef.current;
+    if (id === current.activeChapterId) return;
+    const target = current.chapters.find((c) => c.id === id);
+    if (!target) return;
+    const next = options?.save === false || id === current.activeChapterId
+      ? current
+      : withActiveChapter(current, docRef.current, configRef.current);
+    applyBook({ ...next, activeChapterId: id });
+    reset({ doc: target.doc, config: target.config });
+    resetTransient();
+    setResetKey((k) => k + 1);
+  };
+
+  const handleRenameBook = (name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    applyBook({ ...snapshotBook(), name: clean });
+  };
+
+  const handleAddChapter = () => {
+    const current = snapshotBook();
+    const used = new Set(current.chapters.map((c) => c.name));
+    let n = current.chapters.length + 1;
+    while (used.has(`Chapter ${n}`)) n += 1;
+    const freshConfig = sanitizeConfig(JSON.parse(JSON.stringify(configRef.current)));
+    const chapter = createChapter(`Chapter ${n}`, createEmptyDoc(), freshConfig);
+    const next: BookState = {
+      ...current,
+      chapters: [...current.chapters, chapter],
+      activeChapterId: chapter.id
+    };
+    applyBook(next);
+    reset({ doc: chapter.doc, config: chapter.config });
+    resetTransient();
+    setResetKey((k) => k + 1);
+    showNotice(`Added ${chapter.name}`);
+  };
+
+  const handleRenameChapter = (id: string, name: string) => {
+    const clean = name.trim();
+    if (!clean) return;
+    const current = snapshotBook();
+    applyBook({
+      ...current,
+      chapters: current.chapters.map((c) => (c.id === id ? { ...c, name: clean } : c))
+    });
+  };
+
+  const handleDeleteChapter = (id: string) => {
+    const saved = snapshotBook();
+    if (saved.chapters.length <= 1) return;
+    const index = saved.chapters.findIndex((c) => c.id === id);
+    if (index < 0) return;
+    const target = saved.chapters[index];
+    if (typeof window !== 'undefined') {
+      const ok = window.confirm(`Delete "${target.name}"? This cannot be undone.`);
+      if (!ok) return;
+    }
+    const chapters = saved.chapters.filter((c) => c.id !== id);
+    if (id === saved.activeChapterId) {
+      const nextActive = chapters[Math.min(index, chapters.length - 1)];
+      applyBook({ ...saved, chapters, activeChapterId: nextActive.id });
+      reset({ doc: nextActive.doc, config: nextActive.config });
+      resetTransient();
+      setResetKey((k) => k + 1);
+    } else {
+      applyBook({ ...saved, chapters });
+    }
+    showNotice(`Deleted ${target.name}`);
+  };
+
+  const handleSaveBackup = () => {
+    const snapshot = snapshotBook();
+    saveBook(snapshot);
+    const blob = new Blob([bookToBackup(snapshot)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const safe =
+      snapshot.name.replace(/[\\/:*?"<>|]+/g, ' ').trim().replace(/\s+/g, '_') || 'book';
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${safe}.pixelhint.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    window.setTimeout(() => URL.revokeObjectURL(url), 10000);
+    showNotice('Book backup saved');
+  };
+
+  const handleOpenBackupClick = () => {
+    setDrawerOpen(false);
+    backupInputRef.current?.click();
+  };
+
+  const handleBackupPicked = async (file: File | null | undefined) => {
+    if (!file) return;
+    try {
+      const loaded = parseBookBackup(await file.text());
+      if (!loaded) {
+        showNotice('That file is not a PixelHint book backup.');
+        return;
+      }
+      applyBook(loaded);
+      const chapter = activeChapterOf(loaded);
+      reset({ doc: chapter.doc, config: chapter.config });
+      resetTransient();
+      setResetKey((k) => k + 1);
+      showNotice(`Opened ${loaded.name}`);
+    } catch {
+      showNotice('Could not read that backup file.');
+    } finally {
+      if (backupInputRef.current) backupInputRef.current.value = '';
+    }
+  };
+
+  /** Chapter title for a chapter that is not active (used by the book export). */
+  const chapterTitleFor = (chapter: BookChapter): string => {
+    try {
+      const callouts = resolveCalloutConfig(chapter.config.boxes);
+      const chapterAnalysis = analyzeStructure({
+        rawText: chapter.doc.rawText,
+        autoDetect: chapter.doc.autoDetect,
+        pasteHints: chapter.doc.pasteHints,
+        callouts
+      });
+      const parsed = parseTextbookChapter(chapterAnalysis.markedText, { callouts });
+      const title =
+        chapter.doc.manualMetadata.chapterTitle ?? parsed.metadata.chapterTitle ?? chapter.name;
+      return (title || '').trim() || chapter.name;
+    } catch {
+      return chapter.name;
+    }
+  };
+
+  /** Exports every chapter, in order, as one merged PDF with a bookmark per chapter. */
+  const handleExportBookPdf = async () => {
+    if (isExporting) return;
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function') active.blur();
+    await nextPaint();
+    await nextPaint();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+
+    const snapshot = snapshotBook();
+    const chapters = snapshot.chapters.filter(chapterHasContent);
+    if (chapters.length === 0) {
+      showNotice('The book is empty — write or paste text before exporting.');
+      return;
+    }
+
+    const previousId = snapshot.activeChapterId;
+    setIsExporting(true);
+    setExportProgress({ current: 0, total: 1, message: 'Exporting book…' });
+    try {
+      const parts: Array<{ title: string; blob: Blob }> = [];
+      let donePages = 0;
+      for (let i = 0; i < chapters.length; i++) {
+        const chapter = chapters[i];
+        selectChapter(chapter.id);
+        await waitForStagingReady();
+        const title = chapterTitleFor(chapter);
+        const result = await downloadDirectPdf(
+          title,
+          chapter.config.pageFormat,
+          (progress: PdfExportProgress) => {
+            setExportProgress({
+              current: donePages + progress.currentPage,
+              total: donePages + progress.totalPages,
+              message: `Chapter ${i + 1} of ${chapters.length}: ${progress.message || ''}`
+            });
+          },
+          chapter.config.pageOrientation || 'portrait',
+          { download: false }
+        );
+        parts.push({ title, blob: result.blob });
+        URL.revokeObjectURL(result.blobUrl);
+        donePages += result.totalPages;
+      }
+      const merged = await mergeChapterPdfs(parts, snapshot.name, (progress) => {
+        setExportProgress({
+          current: progress.currentPage,
+          total: progress.totalPages,
+          message: progress.message
+        });
+      });
+      downloadPdfResult(merged);
+      setPdfReadyResult(merged);
+      showNotice(`Book PDF exported: ${merged.filename}`);
+    } catch (err) {
+      console.error('Book PDF export failed:', err);
+      showNotice('Book PDF export failed. Please try again.');
+    } finally {
+      selectChapter(previousId, { save: false });
+      setIsExporting(false);
+      setExportProgress(null);
+    }
   };
 
   const applyNewDocument = (rawText: string, pasteHints: PasteHint[]) => {
@@ -932,6 +1206,26 @@ export default function App() {
     onUpdateSelectedBlock: updateSelectedBlock
   };
 
+  const bookPanel = (
+    <BookPanel
+      bookName={book.name}
+      chapters={book.chapters.map((chapter) => ({
+        id: chapter.id,
+        name: chapter.name,
+        isActive: chapter.id === activeChapterId
+      }))}
+      isExporting={isExporting}
+      onRenameBook={handleRenameBook}
+      onSelectChapter={(id) => selectChapter(id)}
+      onAddChapter={handleAddChapter}
+      onRenameChapter={handleRenameChapter}
+      onDeleteChapter={handleDeleteChapter}
+      onSaveBackup={handleSaveBackup}
+      onOpenBackup={handleOpenBackupClick}
+      onExportBookPdf={() => void handleExportBookPdf()}
+    />
+  );
+
   const drawerFooter = (
     <div className="p-3 space-y-3">
       <div className="flex justify-center text-[11px] text-neutral-500">
@@ -1039,6 +1333,7 @@ export default function App() {
               activeKey={activeOutlineKey}
               onJump={jumpToEntry}
               onCollapse={() => setOutlineVisible(false)}
+              top={bookPanel}
             />
           </aside>
         )}
@@ -1221,7 +1516,7 @@ export default function App() {
         }}
         aria-hidden="true"
       >
-        <div id="staging-textbook-sheet">
+        <div id="staging-textbook-sheet" key={activeChapterId}>
           <TextbookRenderer
             metadata={activeMetadata}
             blocks={blocks}
@@ -1266,6 +1561,7 @@ export default function App() {
                 entries={outline}
                 activeKey={activeOutlineKey}
                 onJump={jumpToEntry}
+                top={bookPanel}
                 footer={drawerFooter}
               />
             </div>
@@ -1319,6 +1615,18 @@ export default function App() {
         filename={pdfReadyResult?.filename || 'Textbook_Chapter.pdf'}
         chapterTitle={activeMetadata.chapterTitle}
         totalPages={pdfReadyResult?.totalPages}
+      />
+
+      {/* Hidden backup input */}
+      <input
+        ref={backupInputRef}
+        type="file"
+        accept=".json,application/json"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          void handleBackupPicked(file);
+        }}
       />
 
       {/* Hidden import input */}

@@ -2028,13 +2028,25 @@ export function addPdfOutlines(pdfDoc: PDFDocument, entries: PdfOutlineEntry[]):
   pdfDoc.catalog.set(PDFName.of('Outlines'), outlinesRef);
 }
 
+export interface PdfExportOptions {
+  /** Set to false to build the PDF without starting a browser download. */
+  download?: boolean;
+  /** Element id that holds the pages to export; defaults to the staging sheet. */
+  containerId?: string;
+}
+
 export async function downloadDirectPdf(
   chapterTitle?: string,
   pageFormat: string = 'A4',
   onProgress?: (progress: PdfExportProgress) => void,
-  pageOrientation: 'portrait' | 'landscape' = 'portrait'
+  pageOrientation: 'portrait' | 'landscape' = 'portrait',
+  options?: PdfExportOptions
 ): Promise<PdfExportResult> {
+  const customContainer = options?.containerId
+    ? document.getElementById(options.containerId)
+    : null;
   const container =
+    customContainer ||
     document.getElementById('staging-textbook-sheet') ||
     document.getElementById('manual-textbook-sheet') ||
     document.getElementById('textbook-print-container') ||
@@ -2190,7 +2202,7 @@ export async function downloadDirectPdf(
 
     // On iOS (Safari / Brave WebKit), PdfReadyModal offers native Share Sheet ("Save to Files") and View PDF cleanly
     // without triggering background blob navigation quirks.
-    if (!isIOS) {
+    if (!isIOS && options?.download !== false) {
       const link = document.createElement('a');
       link.href = blobUrl;
       link.download = filename;
@@ -2251,7 +2263,7 @@ export async function downloadDirectPdf(
       const filename = sanitizeFilename(title);
       const blob = pdf.output('blob');
       const blobUrl = URL.createObjectURL(blob);
-      pdf.save(filename);
+      if (options?.download !== false) pdf.save(filename);
 
       onProgress?.({
         currentPage: totalPages,
