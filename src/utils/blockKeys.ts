@@ -121,6 +121,9 @@ export function applyBlockTypeChoice(
     case 'quote':
       next.type = 'quote';
       break;
+    case 'equation':
+      next.type = 'equation';
+      break;
     case 'paragraph':
     default:
       next.type = 'paragraph';
@@ -128,6 +131,7 @@ export function applyBlockTypeChoice(
   }
 
   if (choice === 'paragraph' || choice.startsWith('heading-') || choice === 'quote') {
+    delete next.formulaNotation;
     delete next.calloutType;
     delete next.calloutStyleId;
     delete next.title;

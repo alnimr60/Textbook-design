@@ -14,6 +14,7 @@ import {
   FlowChartData
 } from '../types';
 import { sanitizeInlineText, isTrailingAiOfferLine } from './textSanitize';
+import { stripMathDelimiters } from './mathNotation';
 import { assignOverrideKeys } from './blockKeys';
 import {
   lineLooksLikeAnyCalloutLabel,
@@ -708,7 +709,7 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
     }
 
     // Check for Standalone LaTeX Display Math (`\\[ ... \\]`, `\[ ... \]`, `$$ ... $$`) in Smart Adapted mode
-    if (!isVerbatim && /^(?:\\\\\[|\\\[|\$\$)/.test(trimmed)) {
+    if (/^(?:\\\\\[|\\\[|\$\$)/.test(trimmed)) {
       let mathRaw = '';
       let mathEndIdx = -1;
       if (/^(?:\\\\\[|\\\[|\$\$)\s*([\s\S]+?)\s*(?:\\\\\]|\\\]|\$\$)$/.test(trimmed)) {
@@ -728,6 +729,22 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
       }
 
       if (mathEndIdx !== -1 && mathRaw) {
+        // A plain display equation (not boxed) becomes an equation block.
+        if (!/boxed\s*\{/.test(mathRaw)) {
+          const mathSource = stripMathDelimiters(mathRaw).replace(/\s+/g, ' ').trim();
+          if (mathSource) {
+            blocks.push({
+              id: `blk-${blockCounter++}`,
+              type: 'equation',
+              rawText: mathSource,
+              formulaNotation: mathSource
+            });
+            recordAdaptation('structure', 'Formatted display equation', trimmed, mathSource);
+            lineIndex = mathEndIdx;
+            isNextParagraphFirst = false;
+            continue;
+          }
+        }
         const isBoxed = /\\\\?boxed\s*\{/.test(mathRaw);
         const notation = sanitizeInlineText(mathRaw).trim();
         if (notation && (isBoxed || /[=×÷+−→≈≠≤≥]/.test(notation))) {

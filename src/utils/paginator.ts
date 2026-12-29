@@ -7,6 +7,8 @@ export interface PageData {
   pageNumber: number;
   isFirstPage: boolean;
   blocks: ParsedBlock[];
+  /** Extra height (in page pixels) that is cut off at the bottom of this page. 0 or missing means the page fits. */
+  overflowPx?: number;
 }
 
 export interface MeasuredLayoutMetrics {
@@ -68,6 +70,9 @@ export function estimateBlockHeight(
       const numLines = Math.max(1, Math.ceil(textLen / (charsPerLine - 8)));
       return 48 + numLines * lineMultiplier;
     }
+
+    case 'equation':
+      return 72;
 
     case 'formula-card': {
       const descLen = (block.rawText || '').length;
@@ -1148,6 +1153,17 @@ export function paginateBlocks(
   let currentPageBlocks: ParsedBlock[] = [];
   let currentUsedHeight = 0;
   let isFirst = true;
+  let currentCapacity = page1Capacity;
+
+  const pushPage = () => {
+    const overflow = Math.round(currentUsedHeight - currentCapacity);
+    pages.push({
+      pageNumber: pages.length + 1,
+      isFirstPage: isFirst,
+      blocks: finalizePageBlocks(currentPageBlocks),
+      ...(overflow > 1 ? { overflowPx: overflow } : {})
+    });
+  };
 
   // Queue maintains 100% strict linear sequential order of input blocks
   const blockQueue = [...validBlocks];
@@ -1163,14 +1179,11 @@ export function paginateBlocks(
     // A manual "Page break before this block" starts a new page right here.
     // The preview shows this new page directly, and the export copies the same pages.
     if (block.pageBreakBefore && currentPageBlocks.length > 0) {
-      pages.push({
-        pageNumber: pages.length + 1,
-        isFirstPage: isFirst,
-        blocks: finalizePageBlocks(currentPageBlocks)
-      });
+      pushPage();
       currentPageBlocks = [];
       currentUsedHeight = 0;
       isFirst = false;
+      currentCapacity = subsequentCapacity;
     }
 
     const blockHeight = getBlockHeight(block, isTwoColumn, config.fontSize, measuredMetrics);
@@ -1209,15 +1222,12 @@ export function paginateBlocks(
         );
         if (split) {
           currentPageBlocks.push(split.part1);
-          pages.push({
-            pageNumber: pages.length + 1,
-            isFirstPage: isFirst,
-            blocks: finalizePageBlocks(currentPageBlocks)
-          });
+          pushPage();
 
           currentPageBlocks = [];
           currentUsedHeight = 0;
           isFirst = false;
+          currentCapacity = subsequentCapacity;
 
           blockQueue.unshift(split.part2);
           continue;
@@ -1225,15 +1235,12 @@ export function paginateBlocks(
       }
 
       // Finish current page (stripping any trailing divider) and move current block to next page
-      pages.push({
-        pageNumber: pages.length + 1,
-        isFirstPage: isFirst,
-        blocks: finalizePageBlocks(currentPageBlocks)
-      });
+      pushPage();
 
       currentPageBlocks = [];
       currentUsedHeight = 0;
       isFirst = false;
+      currentCapacity = subsequentCapacity;
 
       blockQueue.unshift(block);
     } else if (currentPageBlocks.length === 0 && wouldExceed) {
@@ -1248,14 +1255,11 @@ export function paginateBlocks(
       );
       if (split) {
         currentPageBlocks.push(split.part1);
-        pages.push({
-          pageNumber: pages.length + 1,
-          isFirstPage: isFirst,
-          blocks: finalizePageBlocks(currentPageBlocks)
-        });
+        pushPage();
         currentPageBlocks = [];
         currentUsedHeight = 0;
         isFirst = false;
+        currentCapacity = subsequentCapacity;
         blockQueue.unshift(split.part2);
       } else {
         currentPageBlocks.push(block);
@@ -1268,11 +1272,7 @@ export function paginateBlocks(
   }
 
   if (currentPageBlocks.length > 0 || pages.length === 0) {
-    pages.push({
-      pageNumber: pages.length + 1,
-      isFirstPage: isFirst,
-      blocks: finalizePageBlocks(currentPageBlocks)
-    });
+    pushPage();
   }
 
   // Filter out any completely empty pages that have no readable content

@@ -49,6 +49,48 @@ describe('paginateBlocks', () => {
     expect(pages[1].isFirstPage).toBe(false);
   });
 
+  it('marks a page when one block is taller than the page and cannot split', () => {
+    const blocks: ParsedBlock[] = [
+      { id: 'short', type: 'paragraph', rawText: 'A short opening line.' },
+      { id: 'tall', type: 'callout', rawText: 'A long box that cannot continue on the next page.' }
+    ];
+    const config: TextbookConfig = {
+      ...baseConfig,
+      layout: {
+        pageFillPercent: 85,
+        keepHeadingsWithNext: true,
+        splitParagraphs: true,
+        splitLists: true,
+        splitTrees: true,
+        splitBoxes: false,
+        splitTables: true,
+        splitQuestions: true,
+        splitCards: true
+      }
+    };
+    const pages = paginateBlocks(blocks, config, false, false, {
+      innerPageHeight: 600,
+      blockHeights: { short: 40, tall: 900 },
+      listItemHeights: {}
+    });
+    const pageWithTall = pages.find((p) => p.blocks.some((b) => b.id === 'tall'));
+    expect(pageWithTall).toBeDefined();
+    expect(pageWithTall!.overflowPx).toBeGreaterThan(0);
+  });
+
+  it('does not mark a page when all blocks fit', () => {
+    const blocks: ParsedBlock[] = [
+      { id: 'a', type: 'paragraph', rawText: 'First line.' },
+      { id: 'b', type: 'paragraph', rawText: 'Second line.' }
+    ];
+    const pages = paginateBlocks(blocks, baseConfig, false, false, {
+      innerPageHeight: 600,
+      blockHeights: { a: 40, b: 40 },
+      listItemHeights: {}
+    });
+    expect(pages.every((p) => p.overflowPx === undefined)).toBe(true);
+  });
+
   it('uses landscape page height when orientation is landscape', () => {
     const blocks = makeParagraphs(40);
     const portrait = paginateBlocks(blocks, baseConfig, false, false);

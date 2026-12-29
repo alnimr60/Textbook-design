@@ -50,6 +50,7 @@ import {
   type QuickSet
 } from '../utils/quickSets';
 import { BlockInlineEditor } from './BlockInlineEditor';
+import { MathExpression } from './MathExpression';
 import { EditableText } from './EditableText';
 
 export type EditableMetaField = 'chapterTitle' | 'chapterNumber' | 'chapterSubtitle';
@@ -100,7 +101,8 @@ const TEXT_MENU_CHOICES: Array<{ id: BlockTypeChoice; label: string; group: 'Tex
   { id: 'heading-1', label: 'Heading 1', group: 'Text' },
   { id: 'heading-2', label: 'Heading 2', group: 'Text' },
   { id: 'heading-3', label: 'Heading 3', group: 'Text' },
-  { id: 'quote', label: 'Quote', group: 'Text' }
+  { id: 'quote', label: 'Quote', group: 'Text' },
+  { id: 'equation', label: 'Equation', group: 'Text' }
 ];
 
 const FALLBACK_BOX_MENU: BoxMenuOption[] = [
@@ -337,6 +339,19 @@ const EditableBlockShell: React.FC<{
     pageBlock.sourceItemOffset === 0 ||
     pageBlock.id === `${sourceId}-a`;
 
+  // Phone long press opens the block menu (there is no right-click on a phone).
+  const longPressTimer = useRef<number | null>(null);
+  const longPressStart = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
+  const clearLongPress = () => {
+    if (longPressTimer.current !== null) {
+      window.clearTimeout(longPressTimer.current);
+      longPressTimer.current = null;
+    }
+    longPressStart.current = null;
+  };
+  useEffect(() => clearLongPress, []);
+
   if (isEditing && !isFirstPiece) return null;
 
   const editingNow = isEditing && Boolean(sourceBlock);
@@ -349,6 +364,37 @@ const EditableBlockShell: React.FC<{
       data-block-id={sourceId}
       data-block-type={pageBlock.type}
       data-editing={editingNow ? 'true' : undefined}
+      onTouchStart={(e) => {
+        if (editingNow || !onOpenContextMenu) return;
+        const touch = e.touches[0];
+        if (!touch) return;
+        clearLongPress();
+        suppressClickRef.current = false;
+        longPressStart.current = { x: touch.clientX, y: touch.clientY };
+        longPressTimer.current = window.setTimeout(() => {
+          longPressTimer.current = null;
+          const start = longPressStart.current;
+          if (!start) return;
+          suppressClickRef.current = true;
+          try {
+            navigator.vibrate?.(10);
+          } catch {
+            // vibration is optional
+          }
+          editing.onSelectBlock(sourceId);
+          onOpenContextMenu(sourceId, start.x, start.y);
+        }, 550);
+      }}
+      onTouchMove={(e) => {
+        const touch = e.touches[0];
+        const start = longPressStart.current;
+        if (!touch || !start) return;
+        if (Math.abs(touch.clientX - start.x) > 10 || Math.abs(touch.clientY - start.y) > 10) {
+          clearLongPress();
+        }
+      }}
+      onTouchEnd={clearLongPress}
+      onTouchCancel={clearLongPress}
       onClick={(e) => {
         e.stopPropagation();
         editing.onSelectBlock(sourceId);
@@ -374,6 +420,10 @@ const EditableBlockShell: React.FC<{
         <div
           className="cursor-text"
           onClick={(e) => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false;
+              return;
+            }
             const target = e.target as HTMLElement | null;
             if (target && target.closest('button, a, input, textarea, select, [role="button"]')) return;
             e.stopPropagation();
@@ -1102,10 +1152,20 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
       {pages.map((page) => {
         const isFirstPage = page.pageNumber === 1;
+        const showOverflowWarning = Boolean(editing && (page.overflowPx || 0) > 1);
 
         return (
+          <div key={page.pageNumber} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
+          {showOverflowWarning && (
+            <div
+              role="status"
+              data-page-overflow-warning={page.pageNumber}
+              className="no-print w-full max-w-xl rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-[12px] font-sans text-amber-900 shadow-xs"
+            >
+              <strong>Page {page.pageNumber} is full.</strong> Content at the bottom can be cut off. Make the block smaller, or turn on a split rule in the Page tab.
+            </div>
+          )}
           <div
-            key={page.pageNumber}
             className="textbook-page-sheet bg-white rounded-sm shadow-xl shadow-black/10 border border-[#D4D4CC] relative flex flex-col justify-between print:shadow-none! print:border-none!"
             style={{
               ...cssVars,
@@ -1349,6 +1409,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                 </div>
               );
             })()}
+          </div>
           </div>
         );
       })}
@@ -3092,6 +3153,23 @@ function renderBlock(
               {renderRichText(block.rawText, theme, config.citationStyle)}
             </div>
           </div>
+        </div>
+      );
+    }
+
+    case 'equation': {
+      const source = block.formulaNotation || block.rawText || '';
+      return (
+        <div
+          data-block-type="equation"
+          className={`my-3 px-3 py-2.5 rounded-sm border text-center ${isMobileFluid ? 'text-base' : 'text-[17px]'} [break-inside:avoid]`}
+          style={{
+            backgroundColor: `${theme.cardBgColor}80`,
+            borderColor: `${theme.borderColor}70`,
+            color: theme.primaryColor
+          }}
+        >
+          <MathExpression source={source} borderColor={theme.primaryColor} />
         </div>
       );
     }

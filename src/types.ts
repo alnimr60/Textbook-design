@@ -52,6 +52,7 @@ export type BlockType =
   | 'stat-callout'
   | 'step-milestone'
   | 'formula-card'
+  | 'equation'
   | 'table'
   | 'question-matching'
   | 'question-mcq'
@@ -150,6 +151,7 @@ export type BlockTypeChoice =
   | 'heading-2'
   | 'heading-3'
   | 'quote'
+  | 'equation'
   | `callout:${CalloutType}`
   /** A specific box style: a built-in CalloutType or `custom:<id>`. */
   | `box:${string}`;

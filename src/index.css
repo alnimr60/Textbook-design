@@ -149,7 +149,8 @@ body {
     break-after: page !important;
   }
 
-  .textbook-page-sheet:last-child {
+  .textbook-page-sheet:last-child,
+  #manual-textbook-sheet > div:last-child > .textbook-page-sheet {
     page-break-after: auto !important;
     break-after: auto !important;
   }

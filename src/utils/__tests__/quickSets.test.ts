@@ -4,6 +4,8 @@ import {
   applyQuickSet,
   createQuickSet,
   doesSetMatchLook,
+  parseQuickSetsFile,
+  serializeQuickSets,
   summarizeQuickSet
 } from '../quickSets';
 
@@ -89,5 +91,42 @@ describe('quick sets', () => {
     const emptyHeaderSet = createQuickSet(base, [], 'headerFooter');
     const cleared = applyQuickSet(current, emptyHeaderSet);
     expect(cleared.styleOverrides?.header).toBeUndefined();
+  });
+
+  it('shares style sets in a file and reads them back', () => {
+    const base = createDefaultConfig();
+    const set = createQuickSet({ ...base, citationStyle: 'bracket' }, [], 'citations', 1000);
+    const file = serializeQuickSets([set]);
+
+    const added = parseQuickSetsFile(file, []);
+    expect(added).toHaveLength(1);
+    expect(added[0].id).toBe(set.id);
+    expect(added[0].name).toBe(set.name);
+    expect(added[0].scope).toBe('citations');
+    expect(added[0].config).toEqual({ citationStyle: 'bracket' });
+  });
+
+  it('skips a duplicate set and gives a new id to a name clash with a new design', () => {
+    const base = createDefaultConfig();
+    const set = createQuickSet({ ...base, citationStyle: 'bracket' }, [], 'citations', 1000);
+    const file = serializeQuickSets([set]);
+
+    // Exact copy: nothing is added.
+    expect(parseQuickSetsFile(file, [set])).toHaveLength(0);
+
+    // Same id, different design: added with a new id.
+    const other = { ...set, config: { citationStyle: 'pill' as const } };
+    const added = parseQuickSetsFile(serializeQuickSets([other]), [set]);
+    expect(added).toHaveLength(1);
+    expect(added[0].id).not.toBe(set.id);
+    expect(added[0].config).toEqual({ citationStyle: 'pill' });
+  });
+
+  it('rejects a file that is not a style file', () => {
+    expect(() => parseQuickSetsFile('not json')).toThrow(/not a PixelHint style file/);
+    expect(() => parseQuickSetsFile('{"type":"other","sets":[]}')).toThrow(/not a PixelHint style file/);
+    expect(() => parseQuickSetsFile('{"type":"pixelhint-quick-sets","sets":[]}')).toThrow(
+      /No style sets/
+    );
   });
 });

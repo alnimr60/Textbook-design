@@ -713,6 +713,23 @@ export const BlockInlineEditor: React.FC<BlockInlineEditorProps> = (props) => {
       break;
     case 'stat-callout':
       return <StatBlockEditor block={block} docStyle={docStyle} onCommit={onCommit} onCancel={onCancel} />;
+    case 'equation':
+      return (
+        <div
+          className="relative my-2.5 p-2 rounded-sm border border-dashed border-neutral-300/80"
+          style={{ backgroundColor: `${docStyle.theme.cardBgColor}55` }}
+        >
+          <TextFieldEditor
+            value={block.rawText || ''}
+            onCommitText={(rawText) => onCommit({ rawText, formulaNotation: rawText })}
+            onClose={onCancel}
+            as="div"
+            className="font-mono text-sm text-center tb-body-color leading-relaxed"
+            ariaLabel="Edit equation"
+            placeholder="For example: \\frac{a}{b} + x^2"
+          />
+        </div>
+      );
     default:
       break;
   }

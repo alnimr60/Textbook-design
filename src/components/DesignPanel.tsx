@@ -67,7 +67,9 @@ import {
   doesSetMatchLook,
   isSameLook,
   loadQuickSetState,
+  parseQuickSetsFile,
   saveQuickSetState,
+  serializeQuickSets,
   sliceConfig,
   summarizeQuickSet,
   type QuickSet,
@@ -946,6 +948,8 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   const [renamingQuickSetId, setRenamingQuickSetId] = useState<string | null>(null);
   const [renameQuickSetName, setRenameQuickSetName] = useState('');
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const [quickSetMessage, setQuickSetMessage] = useState('');
+  const quickSetFileRef = useRef<HTMLInputElement>(null);
   const scopeMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -1237,6 +1241,43 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
     if (renamingQuickSetId === id) setRenamingQuickSetId(null);
   };
 
+  /** Team styles: download all saved sets as one small file. */
+  const handleShareQuickSets = () => {
+    if (quickSets.length === 0) return;
+    const blob = new Blob([serializeQuickSets(quickSets)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'pixelhint-style-sets.json';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setQuickSetMessage('Style file downloaded. Send it to your team.');
+  };
+
+  /** Team styles: add sets from a file that a teammate sent. */
+  const handleImportQuickSetsFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const existing = loadQuickSetState().sets;
+      const added = parseQuickSetsFile(text, existing);
+      if (added.length === 0) {
+        setQuickSetMessage('These style sets are already in your list.');
+        return;
+      }
+      persistQuickSets({ sets: [...added, ...existing].slice(0, 40), activeId: activeQuickSetId });
+      setQuickSetMessage(
+        added.length === 1 ? `Added “${added[0].name}” to your style sets.` : `Added ${added.length} style sets.`
+      );
+    } catch (error) {
+      setQuickSetMessage(error instanceof Error ? error.message : 'Could not read this style file.');
+    }
+  };
+
   const startRenameQuickSet = (set: QuickSet) => {
     setRenamingQuickSetId(set.id);
     setRenameQuickSetName(set.name);
@@ -1383,6 +1424,41 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
           {quickSets.length === 0 && (
             <p className="text-[10px] text-neutral-500 leading-snug">
               Click Save look to keep the whole current design. Apply it to any chapter in one click.
+            </p>
+          )}
+
+          <div className="flex flex-wrap items-center gap-1.5" data-quick-set-share>
+            <button
+              type="button"
+              data-quick-set-share-download
+              onClick={handleShareQuickSets}
+              disabled={quickSets.length === 0}
+              title="Download your style sets as a file to share with your team"
+              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[10px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-40 disabled:hover:border-neutral-300 cursor-pointer"
+            >
+              Share sets
+            </button>
+            <button
+              type="button"
+              data-quick-set-share-import
+              onClick={() => quickSetFileRef.current?.click()}
+              title="Add style sets from a file that a teammate sent"
+              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[10px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+            >
+              Import sets
+            </button>
+            <input
+              ref={quickSetFileRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              aria-label="Import style sets file"
+              onChange={handleImportQuickSetsFile}
+            />
+          </div>
+          {quickSetMessage && (
+            <p role="status" className="text-[10px] text-neutral-600 leading-snug">
+              {quickSetMessage}
             </p>
           )}
 

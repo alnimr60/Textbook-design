@@ -27,6 +27,7 @@ const BLOCK_LABELS: Partial<Record<BlockType, string>> = {
   'stat-callout': 'Stat card',
   'step-milestone': 'Step card',
   'formula-card': 'Formula card',
+  equation: 'Equation',
   table: 'Table',
   'question-matching': 'Matching question',
   'question-mcq': 'Multiple-choice question',

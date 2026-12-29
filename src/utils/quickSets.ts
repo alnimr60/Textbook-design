@@ -1,6 +1,7 @@
 import { StyleOverrides, TextbookConfig } from '../types';
 import { FONT_PAIRS, PAPER_TONES, TABLE_STYLES, THEMES } from './themeData';
 import { DEFAULT_LAYOUT_SETTINGS, resolveLayoutSettings } from './layoutRules';
+import { createDefaultConfig, sanitizeConfig } from './chapterStorage';
 
 export const QUICK_SETS_STORAGE_KEY = 'pixelhint:quick-sets:v1';
 /** Fired on window after every save so open panels can reload the list. */
@@ -428,6 +429,72 @@ export function sanitizeQuickSetState(input: unknown): QuickSetState {
       ? input.activeId
       : null;
   return { sets, activeId };
+}
+
+export const QUICK_SET_FILE_TYPE = 'pixelhint-quick-sets';
+
+/** A plain JSON file that carries style sets to another person (team styles). */
+export function serializeQuickSets(sets: QuickSet[]): string {
+  return JSON.stringify(
+    {
+      type: QUICK_SET_FILE_TYPE,
+      version: 1,
+      sets: sets.map(({ id, name, savedAt, scope, config }) => ({
+        id,
+        name,
+        savedAt,
+        scope,
+        config
+      }))
+    },
+    null,
+    2
+  );
+}
+
+/**
+ * Reads style sets from a shared file and adds them to the current list.
+ * Bad files throw an Error with a clear message. Clashing ids get a new id.
+ * A set that is already in the list (same name, scope and design) is skipped.
+ */
+export function parseQuickSetsFile(text: string, existing: QuickSet[] = []): QuickSet[] {
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('This file is not a PixelHint style file.');
+  }
+  if (!isRecord(data)) throw new Error('This file is not a PixelHint style file.');
+  if (data.type !== undefined && data.type !== QUICK_SET_FILE_TYPE) {
+    throw new Error('This file is not a PixelHint style file.');
+  }
+  const rawSets = Array.isArray(data.sets) ? data.sets : Array.isArray(data) ? data : null;
+  if (!rawSets) throw new Error('This file is not a PixelHint style file.');
+
+  const parsed = sanitizeQuickSetState({ sets: rawSets }).sets;
+  if (parsed.length === 0) throw new Error('No style sets were found in this file.');
+
+  const added: QuickSet[] = [];
+  const seen = [...existing];
+  for (const set of parsed) {
+    const duplicate = seen.some(
+      (other) =>
+        other.name.trim().toLowerCase() === set.name.trim().toLowerCase() &&
+        other.scope === set.scope &&
+        isSameLook(other.config, set.config)
+    );
+    if (duplicate) continue;
+    const id = uniqueId(seen, set.id);
+    // A shared file can come from anywhere, so clean the design values before use.
+    const safeConfig = sliceConfig(
+      sanitizeConfig({ ...createDefaultConfig(), ...set.config }),
+      set.scope
+    );
+    const copy: QuickSet = { ...set, id, savedAt: Date.now(), config: safeConfig };
+    seen.push(copy);
+    added.push(copy);
+  }
+  return added;
 }
 
 export function loadQuickSetState(): QuickSetState {
