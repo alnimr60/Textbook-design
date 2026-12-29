@@ -1199,7 +1199,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         const isStandalonePage = page.blocks.some((b) => isStandalonePageBlock(b));
         const isFirstPage = !isStandalonePage && page.pageNumber === openerPageNumber;
         // Facing pages: on even (left-hand) pages the side margins and running bars swap sides.
-        const flipSides = Boolean(config.mirrorMargins) && page.pageNumber % 2 === 0 && !isStandalonePage;
+        const flipSides = Boolean(config.mirrorMargins) && page.pageNumber % 2 === 0;
         const pageSheetPadding = flipSides
           ? `${margins.top}px ${margins.left}px ${margins.bottom}px ${margins.right}px`
           : pagePadding;
@@ -3714,7 +3714,7 @@ function renderBlock(
               {block.source}
             </span>
           )}
-          <h1 className="font-bold mb-3 px-4" style={headingToCss(docStyle.chapterTitle)}>
+          <h1 className="font-bold mb-3 px-4" style={{ ...headingToCss(docStyle.chapterTitle), textAlign: 'center' }}>
             {block.title}
           </h1>
           {block.subtitle && (
@@ -3766,7 +3766,7 @@ function renderBlock(
               <div className="h-[1px] w-16 mx-auto mb-5" style={{ backgroundColor: theme.secondaryColor }} />
             )}
             {block.title && (
-              <h2 className="font-bold mb-4" style={headingToCss(docStyle.heading1)}>
+              <h2 className="font-bold mb-4" style={{ ...headingToCss(docStyle.heading1), textAlign: 'center' }}>
                 {block.title}
               </h2>
             )}
