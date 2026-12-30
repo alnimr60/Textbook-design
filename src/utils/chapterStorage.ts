@@ -21,6 +21,8 @@ export interface ChapterDocState {
   extraBlocks: ParsedBlock[];
   pasteHints: PasteHint[];
   autoDetect: boolean;
+  /** User block order, as stable block keys. Missing means the natural order. */
+  blockOrder?: string[];
 }
 
 export function createEmptyDoc(): ChapterDocState {
@@ -118,6 +120,10 @@ export function sanitizeDoc(input: unknown): ChapterDocState {
       ) as unknown as PasteHint[])
     : [];
 
+  const blockOrder = Array.isArray(input.blockOrder)
+    ? input.blockOrder.filter((key): key is string => typeof key === 'string' && key.length > 0)
+    : undefined;
+
   return {
     rawText: typeof input.rawText === 'string' ? input.rawText : '',
     manualMetadata,
@@ -125,7 +131,8 @@ export function sanitizeDoc(input: unknown): ChapterDocState {
     blockEdits,
     extraBlocks,
     pasteHints,
-    autoDetect: input.autoDetect !== false
+    autoDetect: input.autoDetect !== false,
+    ...(blockOrder && blockOrder.length > 0 ? { blockOrder } : {})
   };
 }
 

@@ -23,7 +23,13 @@ with one theme. The page you see on screen is the page in the PDF.
 - **Backup:** **Save backup** writes the whole book (chapters and design) to a
   `.json` file. **Open backup** loads it again on any computer.
 - **Images:** **Add image** puts a local picture in the page. Large photos are
-  downscaled. Set the alt text and caption in the Design panel.
+  downscaled. Set the alt text and caption in the Design panel. Select an image
+  and click **Replace image** to swap the picture and keep the text. Image files
+  are kept in a larger browser store (IndexedDB), so the book save stays small.
+- **Move blocks:** drag the grip at the left of a block to a new place. Or
+  right-click (long press on a phone) and choose **Move up** or **Move down**.
+- **Save meter:** the Book panel shows how full the browser save is. When it is
+  almost full, a warning offers **Save backup now**.
 - **Find and replace:** search the chapter, jump through matches, replace one
   or all. The editor toolbar has Bold and Italic buttons (also Ctrl+B / Ctrl+I).
 - **Maths:** write display math with `$$...$$` or `\[...\]` and inline math
@@ -38,8 +44,8 @@ with one theme. The page you see on screen is the page in the PDF.
 - **Accessible PDF:** the export writes a structure tree with document
   language, heading tags, paragraphs, lists, tables and figure alt text.
 - **EPUB:** reflowable e-book export for e-readers.
-- **Local first:** the book is saved in the browser (`localStorage`). No
-  account and no server are needed.
+- **Local first:** the book text is saved in the browser (`localStorage`) and
+  image files in IndexedDB. No account and no server are needed.
 
 ## Run the app
 
@@ -64,6 +70,8 @@ npm start          # serve the production build
 - `src/utils/pdfExport.ts` — vector PDF engine: fonts, text, images, links,
   bookmarks, structure tags, print marks.
 - `src/utils/bookPdf.ts` — merges chapter PDFs into one book.
+- `src/utils/imageStore.ts` — keeps image data in IndexedDB, size limits.
+- `src/utils/blockOrder.ts` — block order for drag and move actions.
 - `src/utils/epubExport.ts` — EPUB export.
 - `docs/next-features-plan.md` — feature plan and checks.
 
@@ -74,4 +82,5 @@ npm start          # serve the production build
   for the book and for every heading.
 - **Crop marks and bleed** sit outside the trim size. Turn the option off for
   screen-only PDFs.
-- **Backup files** are plain JSON. Keep them with your manuscript copies.
+- **Backup files** are plain JSON and hold the image data too. Keep them with
+  your manuscript copies.

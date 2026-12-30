@@ -93,6 +93,8 @@ export interface DesignPanelProps {
   onClearSelection?: () => void;
   /** Page-break flags for the selected block (new page before it, keep with next). */
   onUpdateSelectedBlock?: (patch: Partial<ParsedBlock>) => void;
+  /** Opens the file picker to put a new picture in the selected image block. */
+  onReplaceImage?: (blockId: string) => void;
 }
 
 const THEME_DEFAULTS: Record<TextbookTheme, { fontFamily: TextbookConfig['fontFamily']; paperTone: PaperTone }> = {
@@ -940,7 +942,8 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   selectedBlock,
   onApplySelectedType,
   onClearSelection,
-  onUpdateSelectedBlock
+  onUpdateSelectedBlock,
+  onReplaceImage
 }) => {
   const [presets, setPresets] = useState<SavedStylePreset[]>([]);
   const [presetName, setPresetName] = useState('');
@@ -1645,6 +1648,17 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     className="mt-1 w-full h-8 rounded-lg border border-neutral-200 bg-white px-2 text-xs text-neutral-900 outline-none focus:border-neutral-500"
                   />
                 </label>
+                {onReplaceImage && (
+                  <button
+                    type="button"
+                    onClick={() => onReplaceImage(selectedBlock.id)}
+                    data-testid="replace-image"
+                    title="Pick a new picture. The alt text and caption stay."
+                    className="w-full h-8 inline-flex items-center justify-center gap-1.5 rounded-lg border border-neutral-300 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-500 cursor-pointer transition-colors"
+                  >
+                    <span>Replace image</span>
+                  </button>
+                )}
               </div>
             )}
             {onUpdateSelectedBlock && (

@@ -22,6 +22,14 @@ import { ImportReportModal } from './components/ImportReportModal';
 import { FindReplaceBar } from './components/FindReplaceBar';
 import type { FindMatch } from './utils/findReplace';
 import { altTextFromFileName, imageFileToDataUrl, isImageFile } from './utils/imageInsert';
+import {
+  hydrateImagesFromBook,
+  LOCAL_STORAGE_LIMIT_BYTES,
+  LOCAL_STORAGE_WARN_RATIO,
+  onImageStoreError,
+  resolveBlockImages
+} from './utils/imageStore';
+import { applyBlockOrder, moveBlockOrder, moveBlockStep } from './utils/blockOrder';
 import { getPageDimensionsMm } from './utils/pageSizes';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import {
@@ -54,14 +62,15 @@ import {
   saveBook,
   withActiveChapter,
   type BookChapter,
-  type BookState
+  type BookState,
+  type SaveBookInfo
 } from './utils/bookStorage';
 import { downloadPdfResult, mergeChapterPdfs } from './utils/bookPdf';
 import { useHistory } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { TopBar, type ExportProgressInfo } from './components/TopBar';
 import { OutlinePanel } from './components/OutlinePanel';
-import { BookPanel } from './components/BookPanel';
+import { BookPanel, type BookStorageStatus } from './components/BookPanel';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
@@ -257,11 +266,17 @@ export default function App() {
   const [findOpen, setFindOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(shouldShowTour);
   const [notice, setNotice] = useState<string | null>(null);
+  /** Bumped when stored images finish loading, so the page shows them. */
+  const [assetsVersion, setAssetsVersion] = useState(0);
+  const [saveInfo, setSaveInfo] = useState<SaveBookInfo | null>(null);
+  const [imageStoreFailed, setImageStoreFailed] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
 
   /* ------------------------------------------------------------------ */
@@ -293,8 +308,13 @@ export default function App() {
       const patch = doc.blockEdits[block.id];
       return patch ? { ...block, ...patch } : block;
     });
-    return extras.length > 0 ? [...edited, ...extras] : edited;
-  }, [parseResult.blocks, doc.blockOverrides, doc.blockEdits, doc.extraBlocks, calloutConfig]);
+    const merged = extras.length > 0 ? [...edited, ...extras] : edited;
+    const ordered = applyBlockOrder(merged, doc.blockOrder);
+    // Images saved as short references get their real data URL from the image store.
+    return ordered.map(resolveBlockImages);
+    // assetsVersion is a dependency so loading images at start shows them.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [parseResult.blocks, doc.blockOverrides, doc.blockEdits, doc.extraBlocks, doc.blockOrder, calloutConfig, assetsVersion]);
 
   const activeMetadata: ChapterMetadata = useMemo(
     () => ({
@@ -392,10 +412,30 @@ export default function App() {
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      saveBook(withActiveChapter(bookRef.current, doc, config));
+      const info = saveBook(withActiveChapter(bookRef.current, doc, config));
+      setSaveInfo(info);
     }, 350);
     return () => window.clearTimeout(timer);
   }, [doc, config]);
+
+  // Images live in IndexedDB. Load the ones the saved book refers to as the page opens.
+  useEffect(() => {
+    let alive = true;
+    hydrateImagesFromBook(bookRef.current)
+      .then(() => {
+        // Always re-render: another effect run may have loaded the images already.
+        if (alive) setAssetsVersion((v) => v + 1);
+      })
+      .catch(() => {
+        // No image store: the page still works, and missing images show a note.
+      });
+    return () => {
+      alive = false;
+    };
+  }, []);
+
+  // A failed image write shows a warning in the book panel.
+  useEffect(() => onImageStoreError(() => setImageStoreFailed(true)), []);
 
   useEffect(() => {
     const flush = () =>
@@ -558,6 +598,16 @@ export default function App() {
     },
     onCommitMeta: commitMeta,
     onEndEditMeta: () => setEditingMeta(null),
+    onMoveBlock: (id, targetId, position) => {
+      const next = moveBlockOrder(blocksRef.current, docRef.current.blockOrder, id, targetId, position);
+      if (!next) return;
+      updateDoc((prev) => ({ ...prev, blockOrder: next }), true);
+    },
+    onMoveBlockStep: (id, direction) => {
+      const next = moveBlockStep(blocksRef.current, docRef.current.blockOrder, id, direction);
+      if (!next) return;
+      updateDoc((prev) => ({ ...prev, blockOrder: next }), true);
+    },
     onApplyQuickSet: (set) => {
       setConfig((prev) => applyQuickSet(prev, set));
       markActiveQuickSet(set.id);
@@ -603,7 +653,7 @@ export default function App() {
   const applyBook = (next: BookState, persist = true) => {
     bookRef.current = next;
     setBook(next);
-    if (persist) saveBook(next);
+    if (persist) setSaveInfo(saveBook(next));
   };
 
   const selectChapter = (id: string, options?: { save?: boolean }) => {
@@ -984,6 +1034,43 @@ export default function App() {
     }
   };
 
+  /** Opens the image picker for an image block. The new picture takes its place. */
+  const handleReplaceImageClick = (blockId: string) => {
+    const active = document.activeElement as HTMLElement | null;
+    if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    replaceTargetRef.current = blockId;
+    replaceImageInputRef.current?.click();
+  };
+
+  const handleReplaceImagePicked = async (file: File | null | undefined) => {
+    const targetId = replaceTargetRef.current;
+    replaceTargetRef.current = null;
+    if (!file || !targetId) return;
+    if (!isImageFile(file)) {
+      showNotice('That file is not an image.');
+      return;
+    }
+    try {
+      const { dataUrl } = await imageFileToDataUrl(file);
+      if (!dataUrl) {
+        showNotice('Could not open that image.');
+        return;
+      }
+      const exists = blocksRef.current.some((b) => b.id === targetId);
+      if (!exists) {
+        showNotice('That image block is no longer in the chapter.');
+        return;
+      }
+      updateBlockById(targetId, { imageSrc: dataUrl });
+      showNotice('Image replaced. Undo brings the old image back.');
+    } catch (err) {
+      console.error('Image replace failed:', err);
+      showNotice('Could not replace that image. Please try another file.');
+    } finally {
+      if (replaceImageInputRef.current) replaceImageInputRef.current.value = '';
+    }
+  };
+
   /* ------------------------------------------------------------------ */
   /* Find and replace                                                    */
   /* ------------------------------------------------------------------ */
@@ -1118,10 +1205,8 @@ export default function App() {
     setSelectedBlockId(null);
   };
 
-  /** Page-break flags for the selected block. Saved with the document, so undo works. */
-  const updateSelectedBlock = (patch: Partial<ParsedBlock>) => {
-    if (!selectedBlockId) return;
-    const id = selectedBlockId;
+  /** Changes one block by id. Saved with the document, so undo works. */
+  const updateBlockById = (id: string, patch: Partial<ParsedBlock>) => {
     if (docRef.current.extraBlocks.some((b) => b.id === id)) {
       updateDoc(
         (prev) => ({
@@ -1133,6 +1218,12 @@ export default function App() {
       return;
     }
     updateDoc((prev) => ({ ...prev, blockEdits: mergeBlockEdit(prev.blockEdits, id, patch) }), true);
+  };
+
+  /** Page-break flags and image fields for the selected block. */
+  const updateSelectedBlock = (patch: Partial<ParsedBlock>) => {
+    if (!selectedBlockId) return;
+    updateBlockById(selectedBlockId, patch);
   };
 
   const openDrawer = () => {
@@ -1350,8 +1441,24 @@ export default function App() {
     selectedBlock,
     onApplySelectedType: handleApplySelectedType,
     onClearSelection: handleClearSelection,
-    onUpdateSelectedBlock: updateSelectedBlock
+    onUpdateSelectedBlock: updateSelectedBlock,
+    onReplaceImage: handleReplaceImageClick
   };
+
+  const storageStatus: BookStorageStatus | undefined = saveInfo
+    ? (() => {
+        const ratio = saveInfo.textBytes / LOCAL_STORAGE_LIMIT_BYTES;
+        const level: BookStorageStatus['level'] =
+          saveInfo.quotaExceeded || ratio >= 1 ? 'full' : ratio >= LOCAL_STORAGE_WARN_RATIO ? 'near' : 'ok';
+        return {
+          textBytes: saveInfo.textBytes,
+          imageBytes: saveInfo.imageBytes,
+          imageCount: saveInfo.imageCount,
+          level,
+          imageStoreFailed
+        };
+      })()
+    : undefined;
 
   const bookPanel = (
     <BookPanel
@@ -1362,6 +1469,7 @@ export default function App() {
         isActive: chapter.id === activeChapterId
       }))}
       isExporting={isExporting}
+      storage={storageStatus}
       onRenameBook={handleRenameBook}
       onSelectChapter={(id) => selectChapter(id)}
       onAddChapter={handleAddChapter}
@@ -1809,6 +1917,19 @@ export default function App() {
         onChange={(e) => {
           const file = e.target.files?.[0];
           void handleImagePicked(file);
+        }}
+      />
+
+      {/* Hidden replace-image input */}
+      <input
+        ref={replaceImageInputRef}
+        type="file"
+        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        className="hidden"
+        data-testid="replace-image-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          void handleReplaceImagePicked(file);
         }}
       />
 

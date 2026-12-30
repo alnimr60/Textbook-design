@@ -11,16 +11,36 @@ import {
   X
 } from 'lucide-react';
 
+/** The browser save holds about 5 MB; the meter fills against this size. */
+const STORAGE_METER_BYTES = 5 * 1024 * 1024;
+
+function formatSavedSize(bytes: number): string {
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export interface BookPanelChapter {
   id: string;
   name: string;
   isActive: boolean;
 }
 
+export interface BookStorageStatus {
+  textBytes: number;
+  imageBytes: number;
+  imageCount: number;
+  /** 'near': almost full; 'full': the browser refused the save. */
+  level: 'ok' | 'near' | 'full';
+  /** True when the image store could not keep an image file. */
+  imageStoreFailed?: boolean;
+}
+
 interface BookPanelProps {
   bookName: string;
   chapters: BookPanelChapter[];
   isExporting: boolean;
+  storage?: BookStorageStatus;
   onRenameBook: (name: string) => void;
   onSelectChapter: (id: string) => void;
   onAddChapter: () => void;
@@ -39,6 +59,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
   bookName,
   chapters,
   isExporting,
+  storage,
   onRenameBook,
   onSelectChapter,
   onAddChapter,
@@ -242,6 +263,64 @@ export const BookPanel: React.FC<BookPanelProps> = ({
             <span>Open backup</span>
           </button>
         </div>
+        {storage && (
+          <div className="space-y-1 px-0.5 pt-1" data-testid="storage-meter">
+            <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-500">
+              <span>Saved in this browser</span>
+              <span className="tabular-nums">{formatSavedSize(storage.textBytes)} of 5 MB</span>
+            </div>
+            <div className="h-1.5 rounded-full bg-neutral-200 overflow-hidden" aria-hidden="true">
+              <div
+                className={`h-full rounded-full ${
+                  storage.level === 'full'
+                    ? 'bg-red-600'
+                    : storage.level === 'near'
+                      ? 'bg-amber-500'
+                      : 'bg-emerald-600'
+                }`}
+                style={{ width: `${Math.min(100, Math.max(2, (storage.textBytes / STORAGE_METER_BYTES) * 100))}%` }}
+              />
+            </div>
+            {storage.imageCount > 0 && (
+              <p className="text-[10px] text-neutral-400 leading-snug">
+                {storage.imageCount} image{storage.imageCount === 1 ? '' : 's'} (
+                {formatSavedSize(storage.imageBytes)}) kept in the larger image store.
+              </p>
+            )}
+            {storage.level !== 'ok' && (
+              <div
+                className="rounded-lg border border-amber-300 bg-amber-50 p-2 space-y-1.5"
+                data-testid="storage-warning"
+                role="alert"
+              >
+                <p className="text-[11px] font-semibold text-amber-900 leading-snug">
+                  {storage.level === 'full'
+                    ? 'The browser save is full. New changes are not saved.'
+                    : 'The browser save is almost full.'}{' '}
+                  Save a backup now to keep your work safe.
+                </p>
+                <button
+                  type="button"
+                  onClick={onSaveBackup}
+                  data-testid="storage-save-backup"
+                  className="h-7 w-full inline-flex items-center justify-center gap-1 rounded-lg bg-amber-900 text-white text-[11px] font-bold hover:bg-amber-800 cursor-pointer transition-colors"
+                >
+                  <Download className="w-3 h-3" />
+                  <span>Save backup now</span>
+                </button>
+              </div>
+            )}
+            {storage.imageStoreFailed && (
+              <p
+                className="rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] font-semibold text-amber-900 leading-snug"
+                data-testid="storage-image-error"
+                role="alert"
+              >
+                The browser could not save an image. Use Save backup to keep it.
+              </p>
+            )}
+          </div>
+        )}
       </div>
     </section>
   );

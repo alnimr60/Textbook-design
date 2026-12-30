@@ -20,7 +20,10 @@ import {
   Bookmark,
   Table as TableIcon,
   ArrowRight,
-  GitBranch
+  GitBranch,
+  GripVertical,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import {
   BlockTypeChoice,
@@ -74,6 +77,10 @@ export interface RendererEditingHooks {
   onEndEditMeta: () => void;
   /** Opens the Design panel at the tab for this block (Style action). */
   onOpenStyle?: (id: string) => void;
+  /** Moves one block before or after another block (drag and drop). */
+  onMoveBlock?: (id: string, targetId: string, position: 'before' | 'after') => void;
+  /** Moves one block one place up or down (block menu). */
+  onMoveBlockStep?: (id: string, direction: 'up' | 'down') => void;
   /** Smart apply a saved quick set (undoable). */
   onApplyQuickSet?: (set: QuickSet) => void;
 }
@@ -129,13 +136,19 @@ const BlockContextMenu: React.FC<{
   onEditText: () => void;
   onChangeType: (choice: BlockTypeChoice) => void;
   onStyle: () => void;
+  /** Move actions (block menu). Shown only when the page can move blocks. */
+  showMove: boolean;
+  canMoveUp: boolean;
+  canMoveDown: boolean;
+  onMoveUp: () => void;
+  onMoveDown: () => void;
   /** Style is a phone-only shortcut for now (desktop panel is always visible). */
   showStyle: boolean;
   quickSets: QuickSet[];
   activeQuickSetId: string | null;
   onApplyQuickSet: (set: QuickSet) => void;
   onClose: () => void;
-}> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showStyle, quickSets, activeQuickSetId, onApplyQuickSet, onClose }) => {
+}> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showMove, canMoveUp, canMoveDown, onMoveUp, onMoveDown, showStyle, quickSets, activeQuickSetId, onApplyQuickSet, onClose }) => {
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
 
@@ -197,6 +210,34 @@ const BlockContextMenu: React.FC<{
         <Pencil className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
         <span>Edit text</span>
       </button>
+
+      {showMove && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-action="move-up"
+            disabled={!canMoveUp}
+            className={`${itemClass} disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
+            onClick={onMoveUp}
+          >
+            <ArrowUp className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            <span>Move up</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            data-menu-action="move-down"
+            disabled={!canMoveDown}
+            className={`${itemClass} disabled:opacity-35 disabled:cursor-not-allowed disabled:hover:bg-transparent`}
+            onClick={onMoveDown}
+          >
+            <ArrowDown className="w-3.5 h-3.5 text-neutral-500 shrink-0" />
+            <span>Move down</span>
+          </button>
+          <div className="my-1 border-t border-neutral-100" />
+        </>
+      )}
 
       <div
         className="relative"
@@ -332,8 +373,10 @@ const EditableBlockShell: React.FC<{
   config: TextbookConfig;
   docStyle: ResolvedDocumentStyle;
   onOpenContextMenu?: (blockId: string, x: number, y: number) => void;
+  /** Shared drag state: the id of the block being dragged, if any. */
+  dragRef?: React.MutableRefObject<string | null>;
   children: React.ReactNode;
-}> = ({ pageBlock, sourceBlock, editing, config, docStyle, onOpenContextMenu, children }) => {
+}> = ({ pageBlock, sourceBlock, editing, config, docStyle, onOpenContextMenu, dragRef, children }) => {
   const sourceId = pageBlock.sourceId || pageBlock.id;
   const selected = editing.selectedBlockId === sourceId;
   const isEditing = editing.editingBlockId === sourceId && Boolean(sourceBlock);
@@ -346,6 +389,12 @@ const EditableBlockShell: React.FC<{
   const longPressTimer = useRef<number | null>(null);
   const longPressStart = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
+  const [dropHint, setDropHint] = useState<'before' | 'after' | null>(null);
+  const canDrag = Boolean(editing.onMoveBlock);
+  const dropPositionAt = (clientY: number, el: HTMLElement): 'before' | 'after' => {
+    const rect = el.getBoundingClientRect();
+    return clientY < rect.top + rect.height / 2 ? 'before' : 'after';
+  };
   const clearLongPress = () => {
     if (longPressTimer.current !== null) {
       window.clearTimeout(longPressTimer.current);
@@ -363,10 +412,37 @@ const EditableBlockShell: React.FC<{
     <div
       className={`group/edit relative rounded-sm ${
         selected ? 'ring-1 ring-sky-500/70' : editingNow ? '' : 'hover:ring-1 hover:ring-sky-300/70'
+      } ${
+        dropHint === 'before'
+          ? 'shadow-[0_-2px_0_0_#0284c7]'
+          : dropHint === 'after'
+            ? 'shadow-[0_2px_0_0_#0284c7]'
+            : ''
       }`}
       data-block-id={sourceId}
       data-block-type={pageBlock.type}
       data-editing={editingNow ? 'true' : undefined}
+      data-drop-hint={dropHint || undefined}
+      onDragOver={(e) => {
+        const dragged = dragRef?.current;
+        if (!canDrag || !dragged || dragged === sourceId) return;
+        e.preventDefault();
+        if (e.dataTransfer) e.dataTransfer.dropEffect = 'move';
+        const pos = dropPositionAt(e.clientY, e.currentTarget);
+        if (dropHint !== pos) setDropHint(pos);
+      }}
+      onDragLeave={(e) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropHint(null);
+      }}
+      onDrop={(e) => {
+        const dragged = dragRef?.current || (e.dataTransfer?.getData('text/plain') ?? '');
+        setDropHint(null);
+        if (!canDrag || !dragged || dragged === sourceId) return;
+        e.preventDefault();
+        const pos = dropPositionAt(e.clientY, e.currentTarget);
+        if (dragRef) dragRef.current = null;
+        editing.onMoveBlock?.(dragged, sourceId, pos);
+      }}
       onTouchStart={(e) => {
         if (editingNow || !onOpenContextMenu) return;
         const touch = e.touches[0];
@@ -409,6 +485,41 @@ const EditableBlockShell: React.FC<{
         onOpenContextMenu?.(sourceId, e.clientX, e.clientY);
       }}
     >
+      {canDrag && isFirstPiece && !editingNow && (
+        <div
+          contentEditable={false}
+          draggable
+          role="button"
+          tabIndex={-1}
+          data-testid="block-drag-handle"
+          data-drag-block={sourceId}
+          title="Drag to move this block"
+          aria-label="Drag to move this block. Right-click the block for Move up and Move down."
+          className="no-print absolute -left-6 top-0.5 z-10 inline-flex h-6 w-5 items-center justify-center rounded text-neutral-400 hover:text-neutral-800 hover:bg-neutral-100 cursor-grab active:cursor-grabbing opacity-0 group-hover/edit:opacity-100 focus:opacity-100 max-lg:opacity-70"
+          onClick={(e) => e.stopPropagation()}
+          onMouseDown={(e) => e.stopPropagation()}
+          onTouchStart={(e) => e.stopPropagation()}
+          onDragStart={(e) => {
+            e.stopPropagation();
+            if (dragRef) dragRef.current = sourceId;
+            if (e.dataTransfer) {
+              e.dataTransfer.effectAllowed = 'move';
+              try {
+                e.dataTransfer.setData('text/plain', sourceId);
+              } catch {
+                // Some browsers block setData during drag start; dragRef still carries the id.
+              }
+            }
+            editing.onSelectBlock(sourceId);
+          }}
+          onDragEnd={() => {
+            if (dragRef) dragRef.current = null;
+          }}
+        >
+          <GripVertical className="w-3.5 h-3.5" />
+        </div>
+      )}
+
       {editingNow && sourceBlock ? (
         <div className="cursor-text">
           <BlockInlineEditor
@@ -848,6 +959,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   }, [editing?.sourceBlocks, blocks]);
 
   const [contextMenu, setContextMenu] = useState<{ blockId: string; x: number; y: number } | null>(null);
+  /** The block being dragged with its handle, shared by all block shells. */
+  const draggingBlockIdRef = useRef<string | null>(null);
   // Read the viewport directly so the menu matches the current layout even after a resize.
   const isDesktopViewport = window.matchMedia('(min-width: 1024px)').matches;
   // Loaded per render so a set saved in the Design panel is listed at once.
@@ -863,6 +976,11 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const contextMenuBlock = contextMenu
     ? sourceById.get(contextMenu.blockId) || blocks.find((b) => b.id === contextMenu.blockId) || null
     : null;
+
+  const moveList = editing?.sourceBlocks || blocks;
+  const menuBlockIndex = contextMenuBlock
+    ? moveList.findIndex((b) => b.id === contextMenuBlock.id)
+    : -1;
 
   const handleMenuEditText = () => {
     if (!contextMenu || !editing) return;
@@ -887,6 +1005,14 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
     setContextMenu(null);
     editing.onSelectBlock(id);
     editing.onOpenStyle?.(id);
+  };
+
+  const handleMenuMove = (direction: 'up' | 'down') => {
+    if (!contextMenu || !editing) return;
+    const id = contextMenu.blockId;
+    setContextMenu(null);
+    editing.onSelectBlock(id);
+    editing.onMoveBlockStep?.(id, direction);
   };
 
   const renderEpigraphBody = (): React.ReactNode => {
@@ -927,6 +1053,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         config={config}
         docStyle={docStyle}
         onOpenContextMenu={(blockId, x, y) => setContextMenu({ blockId, x, y })}
+        dragRef={draggingBlockIdRef}
       >
         {body}
       </EditableBlockShell>
@@ -947,6 +1074,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         config={config}
         docStyle={docStyle}
         onOpenContextMenu={(blockId, x, y) => setContextMenu({ blockId, x, y })}
+        dragRef={draggingBlockIdRef}
       >
         {renderBlock(block, config, docStyle, idx)}
       </EditableBlockShell>
@@ -1504,6 +1632,11 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           onEditText={handleMenuEditText}
           onChangeType={handleMenuChangeType}
           onStyle={handleMenuStyle}
+          showMove={Boolean(editing.onMoveBlockStep)}
+          canMoveUp={menuBlockIndex > 0}
+          canMoveDown={menuBlockIndex >= 0 && menuBlockIndex < moveList.length - 1}
+          onMoveUp={() => handleMenuMove('up')}
+          onMoveDown={() => handleMenuMove('down')}
           showStyle={!isDesktopViewport}
           quickSets={menuQuickSetState.sets}
           activeQuickSetId={menuQuickSetState.activeId}
@@ -1512,6 +1645,40 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         />
       )}
     </div>
+  );
+};
+
+/** Figure picture with a clear note when the image data is not available. */
+const BlockImage: React.FC<{ src: string; alt: string; borderColor: string }> = ({
+  src,
+  alt,
+  borderColor
+}) => {
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
+
+  if (failed) {
+    return (
+      <div
+        data-image-missing
+        className="mx-auto my-3 max-w-sm rounded border border-dashed px-4 py-6 text-center text-[11px] text-neutral-500 font-sans"
+        style={{ borderColor }}
+      >
+        This image could not load{alt ? `: ${alt}` : ''}. Open the backup file that has this image.
+      </div>
+    );
+  }
+
+  return (
+    <img
+      src={src}
+      alt={alt}
+      onError={() => setFailed(true)}
+      className="inline-block max-w-full h-auto rounded-sm border"
+      style={{ borderColor }}
+    />
   );
 };
 
@@ -3854,11 +4021,10 @@ function renderBlock(
       return (
         <figure className="my-4 [break-inside:avoid] text-center" data-block-type="image">
           {/* The same <img> element is shown in the preview and copied to the PDF. */}
-          <img
+          <BlockImage
             src={block.imageSrc}
             alt={block.imageAlt || ''}
-            className="inline-block max-w-full h-auto rounded-sm border"
-            style={{ borderColor: theme.borderColor }}
+            borderColor={theme.borderColor}
           />
           {caption && (
             <figcaption className="mt-1.5 text-[11px] italic text-neutral-600 font-sans leading-snug">

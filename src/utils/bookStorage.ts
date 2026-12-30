@@ -8,6 +8,13 @@ import {
   type ChapterDocState
 } from './chapterStorage';
 import { TextbookConfig } from '../types';
+import {
+  collectImageRefs,
+  extractBookImages,
+  getCachedImage,
+  resolveBookImages,
+  storeBookImages
+} from './imageStore';
 
 /** One chapter of the book: its text edits plus its design. */
 export interface BookChapter {
@@ -28,6 +35,31 @@ export const BOOK_STORAGE_KEY = 'pixelhint:book:v1';
 export const BOOK_BACKUP_APP = 'pixelhint-book';
 export const BOOK_BACKUP_VERSION = 1;
 export const DEFAULT_BOOK_NAME = 'My Book';
+
+/** What the last browser save did, for the save meter and the full-save warning. */
+export interface SaveBookInfo {
+  /** Size of the saved book text, in characters (the browser save holds about 5 million). */
+  textBytes: number;
+  /** Total size of the image data the book refers to, in characters. */
+  imageBytes: number;
+  /** Number of images in the book. */
+  imageCount: number;
+  /** True when the browser refused the save because the save is full. */
+  quotaExceeded: boolean;
+  /** True when the book text was written to the browser save. */
+  ok: boolean;
+}
+
+function isQuotaError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const e = err as { name?: string; code?: number };
+  return (
+    e.name === 'QuotaExceededError' ||
+    e.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    e.code === 22 ||
+    e.code === 1014
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -89,7 +121,7 @@ export function loadSavedBook(): BookState {
     if (raw) {
       const parsed: unknown = JSON.parse(raw);
       const book = sanitizeBook(parsed);
-      if (book) return book;
+      if (book) return resolveBookImages(book);
     }
     const legacy = loadSavedChapter();
     if (legacy) {
@@ -108,13 +140,38 @@ export function loadSavedBook(): BookState {
   return createEmptyBook();
 }
 
-export function saveBook(book: BookState): void {
-  if (typeof window === 'undefined') return;
+/**
+ * Saves the book text in the browser save and the image data in IndexedDB.
+ * Returns what happened, so the page can show the save meter and a warning.
+ */
+export function saveBook(book: BookState): SaveBookInfo {
+  const { book: stripped, assets, imageIds } = extractBookImages(book);
+  let json = '';
   try {
-    window.localStorage.setItem(BOOK_STORAGE_KEY, JSON.stringify(book));
+    json = JSON.stringify(stripped);
   } catch {
-    // Storage can be unavailable (private mode) or full; the app still works in memory.
+    json = '';
   }
+  const imageBytes = imageIds.reduce((total, id) => total + (getCachedImage(id)?.length || 0), 0);
+  const info: SaveBookInfo = {
+    textBytes: json.length,
+    imageBytes,
+    imageCount: imageIds.length,
+    quotaExceeded: false,
+    ok: false
+  };
+  if (typeof window === 'undefined') return info;
+  try {
+    window.localStorage.setItem(BOOK_STORAGE_KEY, json);
+    info.ok = true;
+  } catch (err) {
+    // Storage can be unavailable (private mode) or full; the app still works in memory.
+    info.quotaExceeded = isQuotaError(err);
+  }
+  const hasAssets = Object.keys(assets).length > 0;
+  const hasRefs = collectImageRefs(stripped).length > 0;
+  if (hasAssets || hasRefs) storeBookImages(assets, imageIds);
+  return info;
 }
 
 /** Writes the current chapter edits back into the book copy. */
@@ -142,7 +199,8 @@ export function bookToBackup(book: BookState): string {
       app: BOOK_BACKUP_APP,
       version: BOOK_BACKUP_VERSION,
       savedAt: new Date().toISOString(),
-      book
+      // The backup file keeps the real image data, so it works on any computer.
+      book: resolveBookImages(book)
     },
     null,
     2
