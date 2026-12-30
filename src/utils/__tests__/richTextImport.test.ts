@@ -34,7 +34,7 @@ describe('htmlToPlainTextAndHints', () => {
     expect(result.plainText).not.toContain('##');
     expect(result.plainText).not.toContain('<');
     expect(result.plainText).toContain('Growth Assessment');
-    expect(result.plainText).toContain('Growth is a dynamic process.');
+    expect(result.plainText).toContain('Growth is a **dynamic** process.');
     expect(result.plainText).toContain('- Weight\n  - Serial weights\n- Height');
     expect(result.plainText).toContain('1. Assess\n2. Plan');
     expect(result.plainText).toContain('| Sign | Meaning |');

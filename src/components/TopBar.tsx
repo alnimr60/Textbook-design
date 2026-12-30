@@ -4,6 +4,7 @@ import {
   ChevronDown,
   Download,
   FilePlus2,
+  FileText,
   Loader2,
   Menu,
   Redo2,
@@ -13,6 +14,7 @@ import {
   Upload
 } from 'lucide-react';
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
+import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
 
 export interface ExportProgressInfo {
   current: number;
@@ -30,6 +32,7 @@ export interface TopBarProps {
   onUndo: () => void;
   onRedo: () => void;
   onLoadSample: (sampleId: string) => void;
+  onLoadTemplate: (templateId: string) => void;
   onImportClick: () => void;
   onNewDocument: () => void;
   onExportPdf: () => void;
@@ -58,6 +61,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onUndo,
   onRedo,
   onLoadSample,
+  onLoadTemplate,
   onImportClick,
   onNewDocument,
   onExportPdf,
@@ -72,6 +76,8 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [examplesOpen, setExamplesOpen] = useState(false);
   const examplesRef = useRef<HTMLDivElement>(null);
+  const [templatesOpen, setTemplatesOpen] = useState(false);
+  const templatesRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!examplesOpen) return;
@@ -90,6 +96,24 @@ export const TopBar: React.FC<TopBarProps> = ({
       document.removeEventListener('keydown', onKeyDown);
     };
   }, [examplesOpen]);
+
+  useEffect(() => {
+    if (!templatesOpen) return;
+    const onPointerDown = (event: MouseEvent) => {
+      if (templatesRef.current && !templatesRef.current.contains(event.target as Node)) {
+        setTemplatesOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setTemplatesOpen(false);
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [templatesOpen]);
 
   const exportLabel = isExporting
     ? exportProgress && exportProgress.total > 1
@@ -169,6 +193,57 @@ export const TopBar: React.FC<TopBarProps> = ({
             <Search className="w-4 h-4" />
           </button>
         )}
+
+        <div className="relative" ref={templatesRef}>
+          <button
+            type="button"
+            onClick={() => setTemplatesOpen((prev) => !prev)}
+            aria-expanded={templatesOpen}
+            aria-haspopup="menu"
+            title="Start from a ready-made document"
+            className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg text-xs font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
+          >
+            <FileText className="w-3.5 h-3.5" />
+            <span>Templates</span>
+            <ChevronDown className="w-3 h-3 opacity-60" />
+          </button>
+          {templatesOpen && (
+            <div
+              role="menu"
+              aria-label="Document templates"
+              className="absolute left-0 top-full mt-1.5 w-80 rounded-xl bg-white border border-neutral-200 shadow-2xl py-1.5 z-50"
+            >
+              <div className="px-3 pt-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                Start from a template
+              </div>
+              {DOCUMENT_TEMPLATES.map((template) => (
+                <button
+                  key={template.id}
+                  type="button"
+                  role="menuitem"
+                  data-testid={`template-${template.id}`}
+                  onClick={() => {
+                    onLoadTemplate(template.id);
+                    setTemplatesOpen(false);
+                  }}
+                  className="w-full text-left px-3 py-2 hover:bg-neutral-50 cursor-pointer block"
+                >
+                  <span className="block text-xs font-semibold text-neutral-900 truncate">
+                    {template.name}
+                  </span>
+                  <span className="block text-[10px] text-neutral-400 truncate mt-0.5">
+                    {template.tagline}
+                  </span>
+                </button>
+              ))}
+              <div className="border-t border-neutral-100 mt-1.5 pt-1.5 px-3 pb-1">
+                <p className="text-[10px] text-neutral-400 leading-snug">
+                  Loading a template replaces the current chapter. Undo brings it back.
+                </p>
+              </div>
+            </div>
+          )}
+        </div>
 
         <div className="relative" ref={examplesRef}>
           <button

@@ -440,7 +440,7 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
   // If the top line was an explicit structural header (e.g. "# Title", "CHAPTER 7: Title", or standalone document title), consume it into the Chapter Opener
   if (lineIndex < lines.length) {
     const rawFirst = lines[lineIndex].trim();
-    const explicitPrefixMatch = rawFirst.match(/^(?:#+\s*)?(?:\*\*|__|\*)?\s*(CHAPTER|LECTURE|TOPIC|LESSON|MODULE|UNIT|WEEK|SESSION|CLASS|PAPER|GUIDE|SUBJECT|COURSE|TITLE|PART|SECTION)\s*([\dA-ZIVXLC.\-]+(?:\s+of\s+\d+|\/\d+)?)?(?:\s*[:\-–|—]\s*(.*))?(?:\*\*|__|\*)?$/i);
+    const explicitPrefixMatch = rawFirst.match(/^(?:#+\s*)?(?:\*\*|__|\*)?\s*(CHAPTER|LECTURE|TOPIC|LESSON|MODULE|UNIT|WEEK|SESSION|CLASS|PAPER|GUIDE|SUBJECT|COURSE|TITLE|PART|SECTION)\s*(\d+(?:\.\d+)*|[IVXLC]+)?(?:\s+of\s+\d+|\/\d+)?(?:\s*[:\-–|—]\s*(.*))?(?:\*\*|__|\*)?$/i);
     const explicitHeadingMatch = rawFirst.match(/^(#{1,4})\s+(.*?)$/);
 
     const normHdrKey = (s: string) =>
@@ -568,8 +568,30 @@ export function parseTextbookChapter(rawText: string, options?: ParseOptions): P
     const line = lines[lineIndex];
     const trimmed = line.trim();
 
-    if (trimmed === '' || /^```/.test(trimmed) || /^#{1,6}\s*$/.test(trimmed)) {
+    if (trimmed === '' || /^#{1,6}\s*$/.test(trimmed)) {
       lineIndex++;
+      continue;
+    }
+
+    // Fenced code block: keep spaces and line breaks, skip all other block rules.
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      const fence = trimmed.slice(0, 3);
+      const codeLines: string[] = [];
+      lineIndex++;
+      while (lineIndex < lines.length && !lines[lineIndex].trim().startsWith(fence)) {
+        codeLines.push(lines[lineIndex]);
+        lineIndex++;
+      }
+      if (lineIndex < lines.length) lineIndex++;
+      const codeText = codeLines.join('\n').replace(/\s+$/, '');
+      if (codeText.trim()) {
+        blocks.push({
+          id: `blk-${blockCounter++}`,
+          type: 'code',
+          rawText: codeText
+        });
+      }
+      isNextParagraphFirst = false;
       continue;
     }
 
@@ -1880,6 +1902,7 @@ function isMatchingHeader(text: string): boolean {
 }
 
 function isSpecialBlockBoundary(text: string): boolean {
+  if (/^(?:```|~~~)/.test(text.trim())) return true;
   if (isBoxBorderLine(text)) return true;
   if (isTreeConnectorLine(text)) return true;
   if (isFlowChartConnectorLine(text)) return true;

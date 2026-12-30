@@ -25,6 +25,13 @@ export interface ChapterDocState {
   blockOrder?: string[];
 }
 
+/** Keeps a hidden chapter badge (for example a CV template) when new text is imported. */
+export function importManualMetadata(
+  previous: Partial<ChapterMetadata>
+): Partial<ChapterMetadata> | undefined {
+  return previous.chapterNumber === '' ? { chapterNumber: '' } : undefined;
+}
+
 export function createEmptyDoc(): ChapterDocState {
   return {
     rawText: '',
@@ -52,6 +59,7 @@ export function createDefaultConfig(): TextbookConfig {
     textAlignment: 'justify',
     showDecorators: true,
     showTableOfContents: false,
+    hideChapterHeading: false,
     showTitlePage: false,
     titlePageName: '',
     backPageEnabled: false,
@@ -180,6 +188,7 @@ export function sanitizeConfig(input: unknown): TextbookConfig {
     ) as TextbookConfig['citationStyle'],
     accentColor: typeof input.accentColor === 'string' ? input.accentColor : undefined,
     showTableOfContents: input.showTableOfContents === true,
+    hideChapterHeading: input.hideChapterHeading === true,
     showTitlePage: input.showTitlePage === true,
     titlePageName: typeof input.titlePageName === 'string' ? input.titlePageName : '',
     backPageEnabled: input.backPageEnabled === true,

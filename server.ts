@@ -28,6 +28,7 @@ const ALLOWED_TTF_FAMILIES = new Set([
   'Fira Code',
   'Space Mono',
   'Noto Sans',
+  'Noto Sans Arabic',
   'Noto Sans Math',
   'Noto Sans Symbols 2'
 ]);

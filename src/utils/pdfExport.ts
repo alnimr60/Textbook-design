@@ -220,16 +220,21 @@ class VectorFontManager {
   public async ensureFallbackSymbolFonts(): Promise<{
     notoSansNormal: LoadedFontEntry;
     notoSansBold: LoadedFontEntry;
+    notoArabicNormal: LoadedFontEntry;
+    notoArabicBold: LoadedFontEntry;
     notoMath: LoadedFontEntry;
     notoSym2: LoadedFontEntry;
   }> {
-    const [notoSansNormal, notoSansBold, notoMath, notoSym2] = await Promise.all([
-      this.getFontEntry('Noto Sans', 'normal'),
-      this.getFontEntry('Noto Sans', 'bold'),
-      this.getFontEntry('Noto Sans Math', 'normal'),
-      this.getFontEntry('Noto Sans Symbols 2', 'normal')
-    ]);
-    return { notoSansNormal, notoSansBold, notoMath, notoSym2 };
+    const [notoSansNormal, notoSansBold, notoArabicNormal, notoArabicBold, notoMath, notoSym2] =
+      await Promise.all([
+        this.getFontEntry('Noto Sans', 'normal'),
+        this.getFontEntry('Noto Sans', 'bold'),
+        this.getFontEntry('Noto Sans Arabic', 'normal'),
+        this.getFontEntry('Noto Sans Arabic', 'bold'),
+        this.getFontEntry('Noto Sans Math', 'normal'),
+        this.getFontEntry('Noto Sans Symbols 2', 'normal')
+      ]);
+    return { notoSansNormal, notoSansBold, notoArabicNormal, notoArabicBold, notoMath, notoSym2 };
   }
 }
 
@@ -993,11 +998,14 @@ async function drawVectorTextLayer(
   if (needsSymbolFallbacks) {
     const symbolFallbacks = await fontManager.ensureFallbackSymbolFonts();
     fallbackListNormal = [
+      symbolFallbacks.notoArabicNormal,
       symbolFallbacks.notoSansNormal,
       symbolFallbacks.notoMath,
       symbolFallbacks.notoSym2
     ];
     fallbackListBold = [
+      symbolFallbacks.notoArabicBold,
+      symbolFallbacks.notoArabicNormal,
       symbolFallbacks.notoSansBold,
       symbolFallbacks.notoSansNormal,
       symbolFallbacks.notoMath,
@@ -2472,8 +2480,8 @@ export async function downloadDirectPdf(
       // Collect structure tags (headings, paragraphs, figures) for this page
       try {
         tagPages.push({ page, blocks: collectSheetTags(sheet) });
-      } catch {
-        // Structure tags are optional
+      } catch (err) {
+        console.warn('Could not collect PDF structure tags:', err);
       }
 
       // Collect PDF outline bookmarks for this page
@@ -2506,8 +2514,8 @@ export async function downloadDirectPdf(
 
     try {
       addPdfStructureTags(pdfDoc, tagPages, { language: 'en-US' });
-    } catch {
-      // Structure tags are optional; the PDF still exports without them.
+    } catch (err) {
+      console.warn('Could not add PDF structure tags:', err);
     }
 
     if (

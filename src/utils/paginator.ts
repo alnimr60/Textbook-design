@@ -269,6 +269,17 @@ export function estimateBlockHeight(
       return total;
     }
 
+    case 'code': {
+      const codeLines = (block.rawText || '').split('\n');
+      const codeCharsPerLine = Math.max(20, Math.floor(charsPerLine * 0.65));
+      let total = 30;
+      for (const l of codeLines) {
+        const n = Math.max(1, Math.ceil(l.length / codeCharsPerLine));
+        total += n * Math.max(12, lineMultiplier - 4);
+      }
+      return total;
+    }
+
     case 'divider':
       return 32;
 
@@ -1312,7 +1323,7 @@ export function paginateBlocks(
   if (hasEpigraph) fallbackHeaderHeight += 120;
 
   const page1HeaderHeight =
-    measuredMetrics?.headerHeight !== undefined && measuredMetrics.headerHeight > 0
+    measuredMetrics?.headerHeight !== undefined
       ? measuredMetrics.headerHeight
       : fallbackHeaderHeight;
 

@@ -1972,6 +1972,15 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 </button>
               </Section>
 
+              <Section title="Document Layout">
+                <ToggleRow
+                  label="Hide chapter heading"
+                  hint="Removes the chapter label, title and subtitle from the first page. Good for a CV, a letter or a one-page handout."
+                  checked={Boolean(config.hideChapterHeading)}
+                  onChange={(v) => handleUpdate({ hideChapterHeading: v })}
+                />
+              </Section>
+
               <Section title="Facing Pages">
                 <ToggleRow
                   label="Mirror margins on even pages"

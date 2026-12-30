@@ -424,6 +424,8 @@ export interface TextbookConfig {
   citationStyle?: CitationStyle;
   /** Add an automatic table of contents with page numbers at the start of the chapter. */
   showTableOfContents?: boolean;
+  /** Hide the chapter label, title and subtitle on the first page (CV, letter, handout). */
+  hideChapterHeading?: boolean;
   /** Add a title page (book or author name) before the chapter. */
   showTitlePage?: boolean;
   titlePageName?: string;

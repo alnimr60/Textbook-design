@@ -10,6 +10,11 @@ with one theme. The page you see on screen is the page in the PDF.
   `.md` and `.txt` files. Word import keeps headings, lists, tables and images.
   A **Needs review** list shows low-confidence blocks so you can fix them with
   one click.
+- **Document templates:** start from a ready-made **CV / Résumé**, **Cover
+  Letter**, **Course Syllabus**, **Lab Report** or **Project Proposal**. Each
+  template loads sample text and a matching look in one step. Undo brings back
+  your old text. Turn on **Hide chapter heading** in the Design panel to remove
+  the chapter label, title and subtitle from a one-page document.
 - **Structure detection:** numbered headings, common section names, boxes,
   tables, equations, MCQs, matching questions and flow charts become styled
   blocks. You can change any block type by hand.
@@ -73,6 +78,8 @@ npm start          # serve the production build
 - `src/utils/imageStore.ts` — keeps image data in IndexedDB, size limits.
 - `src/utils/blockOrder.ts` — block order for drag and move actions.
 - `src/utils/epubExport.ts` — EPUB export.
+- `src/utils/documentTemplates.ts` — starter text and looks for the CV, cover
+  letter, syllabus, lab report and proposal templates.
 - `docs/next-features-plan.md` — feature plan and checks.
 
 ## Export notes

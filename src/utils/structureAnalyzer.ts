@@ -207,6 +207,17 @@ function detectHeading(
     return { level: 'heading-2', confidence: 'high', reason: 'heading-known' };
   }
 
+  // 4b. A list continuation word after a list item is not a heading.
+  const prevIdx = prevNonEmptyIndex(lines, index - 1);
+  const prevLine = prevIdx >= 0 ? lines[prevIdx].trim() : '';
+  const prevIsList = /^(?:\d+[.)]|[-*•◦▪])\s+/.test(prevLine);
+  if (
+    prevIsList &&
+    /^(?:first|second|third|fourth|fifth|next|another|last|final)\s+(?:point|item|one|thing|step)\b/i.test(text)
+  ) {
+    return null;
+  }
+
   // 5. ALL CAPS standalone heading
   if (isAllCapsHeading(text) && words.length <= 8) {
     const previousBlank = index === 0 || !lines[index - 1].trim();

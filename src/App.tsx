@@ -8,6 +8,7 @@ import {
   TextbookConfig
 } from './types';
 import { SAMPLE_CHAPTERS } from './utils/sampleChapters';
+import { DOCUMENT_TEMPLATES } from './utils/documentTemplates';
 import { parseTextbookChapter } from './utils/textbookParser';
 import { analyzeStructure } from './utils/structureAnalyzer';
 import { applyBlockOverrides, applyBlockTypeChoice } from './utils/blockKeys';
@@ -49,7 +50,9 @@ import {
   type WritingHabitState
 } from './utils/writingStats';
 import {
+  createDefaultConfig,
   createEmptyDoc,
+  importManualMetadata,
   sanitizeConfig,
   type ChapterDocState
 } from './utils/chapterStorage';
@@ -881,12 +884,17 @@ export default function App() {
     }
   };
 
-  const applyNewDocument = (rawText: string, pasteHints: PasteHint[]) => {
+  const applyNewDocument = (
+    rawText: string,
+    pasteHints: PasteHint[],
+    manualMetadata?: Partial<ChapterMetadata>
+  ) => {
     setResetKey((k) => k + 1);
     resetTransient();
     updateDoc(
       () => ({
         ...createEmptyDoc(),
+        manualMetadata: manualMetadata ? { ...manualMetadata } : {},
         rawText,
         pasteHints
       }),
@@ -903,13 +911,38 @@ export default function App() {
     if (preset) setConfig((prev) => ({ ...prev, ...preset }));
   };
 
+  const handleLoadTemplate = (templateId: string) => {
+    const template = DOCUMENT_TEMPLATES.find((t) => t.id === templateId);
+    if (!template) return;
+    setDrawerOpen(false);
+    setResetKey((k) => k + 1);
+    resetTransient();
+    const templateConfig = sanitizeConfig({ ...createDefaultConfig(), ...template.config });
+    update(
+      () => ({
+        doc: {
+          ...createEmptyDoc(),
+          rawText: template.text,
+          manualMetadata: {
+            chapterTitle: template.title,
+            chapterSubtitle: template.subtitle,
+            chapterNumber: ''
+          }
+        },
+        config: templateConfig
+      }),
+      true
+    );
+    showNotice(`Loaded the ${template.name} template. Undo brings your old text back.`);
+  };
+
   const handleNewDocument = () => {
     setDrawerOpen(false);
     applyNewDocument('', []);
   };
 
   const handlePasteDocument = (plainText: string, hints: PasteHint[]) => {
-    applyNewDocument(plainText, hints);
+    applyNewDocument(plainText, hints, importManualMetadata(docRef.current.manualMetadata));
   };
 
   const handleEmptyDraftCommit = (text: string) => {
@@ -947,7 +980,7 @@ export default function App() {
             ? prepareMarkdownForImport(text).text
             : text;
       }
-      applyNewDocument(importedText, importedHints);
+      applyNewDocument(importedText, importedHints, importManualMetadata(docRef.current.manualMetadata));
 
       // Build a short report so the user can see what was detected.
       try {
@@ -1505,6 +1538,24 @@ export default function App() {
       </div>
       <div>
         <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+          Templates
+        </div>
+        <div className="flex flex-wrap gap-1.5">
+          {DOCUMENT_TEMPLATES.map((template) => (
+            <button
+              key={template.id}
+              type="button"
+              onClick={() => handleLoadTemplate(template.id)}
+              title={template.description}
+              className="px-2 py-1.5 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+            >
+              {template.name}
+            </button>
+          ))}
+        </div>
+      </div>
+      <div>
+        <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
           Examples
         </div>
         <div className="space-y-0.5">
@@ -1593,6 +1644,7 @@ export default function App() {
         onUndo={handleUndo}
         onRedo={handleRedo}
         onLoadSample={handleLoadSample}
+        onLoadTemplate={handleLoadTemplate}
         onImportClick={handleImportClick}
         onNewDocument={handleNewDocument}
         onExportPdf={handleExportPdf}
@@ -1653,6 +1705,7 @@ export default function App() {
             onEmptyTypingChange={setEmptyTyping}
             onPasteDocument={handlePasteDocument}
             onLoadSample={handleLoadSample}
+            onLoadTemplate={handleLoadTemplate}
             onBackgroundClick={handleBackgroundClick}
           />
 

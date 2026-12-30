@@ -806,6 +806,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
       config.backPageText || '',
       config.dividerStyle || 'ornament',
       config.mirrorMargins ? '1' : '0',
+      config.hideChapterHeading ? '1' : '0',
       config.layout?.avoidWidows === false ? '0' : '1',
       styleOverrideSignature(config),
       metadata.chapterNumber,
@@ -827,7 +828,9 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
       const runningHeaderEl = root.querySelector('[data-measure-running-header]');
       const runningFooterEl = root.querySelector('[data-measure-running-footer]');
-      const chapterHeaderEl = root.querySelector('[data-measure-chapter-header]');
+      const chapterHeaderEl = config.hideChapterHeading
+        ? null
+        : root.querySelector('[data-measure-chapter-header]');
 
       const runningHeaderH = runningHeaderEl
         ? measureLayoutHeight(runningHeaderEl) + 16 // mb-4
@@ -840,7 +843,9 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         dimensions.height - margins.top - margins.bottom - runningHeaderH - runningFooterH
       );
 
-      const headerHeight = chapterHeaderEl
+      const headerHeight = config.hideChapterHeading
+        ? 0
+        : chapterHeaderEl
         ? measureLayoutHeight(chapterHeaderEl) + 16 // mb-4
         : undefined;
 
@@ -1091,7 +1096,16 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
   // Plain block rendering; staging/export renders stay pixel-identical to the preview.
   const renderPreviewBlock = (block: ParsedBlock, idx: number, isFluid = false): React.ReactNode => {
-    return renderBlock(block, config, docStyle, idx, isFluid, true, tocPageMap);
+    // The wrapper is layout-free (display: contents) and marks each block for PDF structure tags.
+    return (
+      <div
+        data-block-id={block.sourceId || block.id}
+        data-block-type={block.type}
+        style={{ display: 'contents' }}
+      >
+        {renderBlock(block, config, docStyle, idx, isFluid, true, tocPageMap)}
+      </div>
+    );
   };
 
   // Fluid Mobile Stream Mode
@@ -1220,24 +1234,26 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
           className="mb-4 text-center relative border-b pb-4 shrink-0"
           style={{ borderColor: theme.borderColor }}
         >
-          <div className="flex items-center justify-center gap-3 mb-2">
-            {config.showDecorators && (
-              <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
-            )}
-            <span
-              className="text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
-              style={{
-                color: theme.badgeText || theme.primaryColor,
-                backgroundColor: theme.badgeBg,
-                fontFamily: headingFont
-              }}
-            >
-              {metadata.chapterNumber}
-            </span>
-            {config.showDecorators && (
-              <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
-            )}
-          </div>
+          {metadata.chapterNumber.trim() && (
+            <div className="flex items-center justify-center gap-3 mb-2">
+              {config.showDecorators && (
+                <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+              )}
+              <span
+                className="text-xs font-bold tracking-[0.25em] uppercase px-3 py-1 rounded"
+                style={{
+                  color: theme.badgeText || theme.primaryColor,
+                  backgroundColor: theme.badgeBg,
+                  fontFamily: headingFont
+                }}
+              >
+                {metadata.chapterNumber}
+              </span>
+              {config.showDecorators && (
+                <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
+              )}
+            </div>
+          )}
 
           <h1
             className="font-bold mb-2"
@@ -1444,7 +1460,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
               }`}
             >
               {/* Chapter Opener (Only on First Page) */}
-              {isFirstPage && (() => {
+              {isFirstPage && !config.hideChapterHeading && (() => {
                 const metaEditing = editing?.editingMeta || null;
                 const badgeStyle: React.CSSProperties = {
                   color: theme.badgeText || theme.primaryColor,
@@ -1464,6 +1480,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                     style={{ borderColor: theme.borderColor }}
                   >
                     {/* Chapter Badge */}
+                    {(metadata.chapterNumber.trim() || (editing && metaEditing === 'chapterNumber')) && (
                     <div className="flex items-center justify-center gap-3 mb-2">
                       {config.showDecorators && (
                         <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
@@ -1502,6 +1519,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                         <div className="h-[1px] w-14" style={{ backgroundColor: theme.secondaryColor }} />
                       )}
                     </div>
+                    )}
 
                     {/* Chapter Main Title */}
                     {editing && metaEditing === 'chapterTitle' ? (
@@ -3311,8 +3329,8 @@ function renderBlock(
           data-block-type={block.type}
         >
           <div
-            className="flex items-center gap-2 mb-1 pl-2.5 border-l-4"
-            style={{ borderColor: theme.primaryColor }}
+            className={`flex items-center gap-2 mb-1 ${config.hideChapterHeading ? '' : 'pl-2.5 border-l-4'}`}
+            style={config.hideChapterHeading ? undefined : { borderColor: theme.primaryColor }}
           >
             <h2
               className="font-bold"
@@ -3582,6 +3600,23 @@ function renderBlock(
           citationStyle={config.citationStyle}
           isMobileFluid={isMobileFluid}
         />
+      );
+    }
+
+    case 'code': {
+      return (
+        <pre
+          data-block-type="code"
+          className="my-3 p-3 rounded-sm border overflow-x-auto print:overflow-visible text-[0.82em] leading-relaxed whitespace-pre-wrap break-words [break-inside:avoid]"
+          style={{
+            backgroundColor: theme.cardBgColor,
+            borderColor: theme.borderColor,
+            color: theme.primaryColor,
+            fontFamily: '"Fira Code", "Space Mono", Consolas, monospace'
+          }}
+        >
+          <code>{block.rawText}</code>
+        </pre>
       );
     }
 

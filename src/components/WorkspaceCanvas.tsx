@@ -7,6 +7,7 @@ import {
   TextbookConfig
 } from '../types';
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
+import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
 import { htmlToPlainTextAndHints } from '../utils/richTextImport';
 import { headingToCss, type ResolvedDocumentStyle } from '../utils/styleTokens';
 import {
@@ -42,6 +43,7 @@ export interface WorkspaceCanvasProps {
   onEmptyTypingChange: (typing: boolean) => void;
   onPasteDocument: (plainText: string, hints: PasteHint[]) => void;
   onLoadSample: (sampleId: string) => void;
+  onLoadTemplate: (templateId: string) => void;
   onBackgroundClick: () => void;
 }
 
@@ -115,6 +117,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onEmptyTypingChange,
   onPasteDocument,
   onLoadSample,
+  onLoadTemplate,
   onBackgroundClick
 }) => {
   const contentRef = useRef<HTMLDivElement | null>(null);
@@ -523,7 +526,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                     />
 
                     <div className="mt-6 text-[11px] font-sans text-neutral-500">
-                      Or start from an example
+                      Or start from a template
+                    </div>
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
+                      {DOCUMENT_TEMPLATES.map((template) => (
+                        <button
+                          key={template.id}
+                          type="button"
+                          title={template.description}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onLoadTemplate(template.id);
+                          }}
+                          className="px-3 py-1.5 rounded-full border bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 shadow-2xs cursor-pointer transition-colors"
+                          style={{ borderColor: theme.borderColor, fontFamily: "'Plus Jakarta Sans', sans-serif" }}
+                        >
+                          {template.name}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="mt-4 text-[11px] font-sans text-neutral-500">
+                      Or load an example chapter
                     </div>
                     <div className="mt-2 flex flex-wrap items-center justify-center gap-2">
                       {examples.map((sample) => (

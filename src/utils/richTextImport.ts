@@ -15,6 +15,44 @@ function collapseWhitespace(text: string): string {
   return (text || '').replace(/\u00a0/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
+/** Reads inline text and keeps bold (**) and italic (*) markers for the parser. */
+function inlineText(el: Element): string {
+  const walk = (node: Node): string => {
+    if (node.nodeType === 3) return (node.textContent || '').replace(/\u00a0/g, ' ');
+    if (node.nodeType !== 1) return '';
+    const element = node as Element;
+    const tag = element.tagName.toLowerCase();
+    const inner = Array.from(element.childNodes).map(walk).join('');
+    if (tag === 'br') return ' ';
+    if (tag === 'strong' || tag === 'b') {
+      const text = collapseWhitespace(inner);
+      return text ? `**${text}**` : '';
+    }
+    if (tag === 'em' || tag === 'i') {
+      const text = collapseWhitespace(inner);
+      return text ? `*${text}*` : '';
+    }
+    return inner;
+  };
+  return collapseWhitespace(Array.from(el.childNodes).map(walk).join(''));
+}
+
+const WORD_BULLET_REGEX = /^\s*[·•▪◦‣●○]\s+/;
+
+/** Turns Word list paragraphs into Markdown list lines. */
+function listParagraphText(el: Element, text: string): string {
+  const cls = el.getAttribute('class') || '';
+  const style = el.getAttribute('style') || '';
+  const isWordList = /MsoListParagraph/i.test(cls) || /mso-list\s*:/i.test(style) || /mso-list\s*:/i.test(cls);
+  if (WORD_BULLET_REGEX.test(text)) {
+    return `- ${text.replace(WORD_BULLET_REGEX, '').trim()}`;
+  }
+  if (isWordList && !/^\d+[.)]\s+/.test(text)) {
+    return `- ${text}`;
+  }
+  return text;
+}
+
 function markdownImageLine(alt: string, src: string, caption: string): string {
   const safeAlt = collapseWhitespace(alt).replace(/[\[\]]/g, ' ').trim();
   const safeCaption = collapseWhitespace(caption).replace(/"/g, "'").trim();
@@ -32,7 +70,7 @@ function collectListLines(listEl: Element, depth: number, out: string[]): void {
     n++;
     const clone = li.cloneNode(true) as Element;
     clone.querySelectorAll('ul, ol').forEach((nested) => nested.remove());
-    const text = collapseWhitespace(clone.textContent || '');
+    const text = inlineText(clone);
     const indent = '  '.repeat(Math.min(depth, 2));
     if (text) out.push(`${indent}${ordered ? `${n}.` : '-'} ${text}`);
     for (const child of Array.from(li.children)) {
@@ -47,7 +85,7 @@ function tableToMarkdown(tableEl: Element): string {
     .map((tr) =>
       Array.from(tr.children)
         .filter((cell) => /^(td|th)$/i.test(cell.tagName))
-        .map((cell) => collapseWhitespace(cell.textContent || '').replace(/\|/g, '/'))
+        .map((cell) => inlineText(cell).replace(/\|/g, '/'))
     )
     .filter((row) => row.length > 0 && row.some((cell) => cell.length > 0));
   if (rows.length === 0) return '';
@@ -71,7 +109,7 @@ function collectQuoteTexts(el: Element): string[] {
     const text = collapseWhitespace(el.textContent || '');
     return text ? [text] : [];
   }
-  return blocks.map((b) => collapseWhitespace(b.textContent || '')).filter(Boolean);
+  return blocks.map((b) => inlineText(b)).filter(Boolean);
 }
 
 /**
@@ -112,7 +150,7 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
     const tag = el.tagName.toLowerCase();
 
     if (/^h[1-6]$/.test(tag)) {
-      addHeading(collapseWhitespace(el.textContent || ''), tag);
+      addHeading(inlineText(el), tag);
       return;
     }
 
@@ -127,11 +165,11 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
         if (line) pushBlock(line);
         const clone = el.cloneNode(true) as Element;
         clone.querySelectorAll('img').forEach((node) => node.remove());
-        const rest = collapseWhitespace(clone.textContent || '');
-        if (rest) pushBlock(rest);
+        const rest = inlineText(clone);
+        if (rest) pushBlock(listParagraphText(el, rest));
         return;
       }
-      const text = collapseWhitespace(el.textContent || '');
+      const text = listParagraphText(el, inlineText(el));
       pushBlock(text);
       return;
     }
@@ -211,12 +249,12 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
     }
 
     if (tag === 'li') {
-      pushBlock(`- ${collapseWhitespace(el.textContent || '')}`);
+      pushBlock(`- ${inlineText(el)}`);
       return;
     }
 
     // Inline elements sitting directly at block level (span, strong, a, ...)
-    const text = collapseWhitespace(el.textContent || '');
+    const text = collapseWhitespace(inlineText(el));
     pushBlock(text);
   };
 
@@ -233,7 +271,20 @@ export function htmlToPlainTextAndHints(html: string): RichImportResult {
 
   processContainer(doc.body);
 
-  const plainText = out
+  // Consecutive list blocks join with one newline so they stay one list.
+  const mergedOut: string[] = [];
+  const isListBlock = (value: string) =>
+    /^(?:- |\d+[.)] )/.test(value.split('\n').filter(Boolean).pop() || '');
+  for (const block of out) {
+    const lastIdx = mergedOut.length - 1;
+    if (lastIdx >= 0 && isListBlock(mergedOut[lastIdx]) && /^(?:- |\d+[.)] )/.test(block)) {
+      mergedOut[lastIdx] += `\n${block}`;
+    } else {
+      mergedOut.push(block);
+    }
+  }
+
+  const plainText = mergedOut
     .join('\n\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
