@@ -144,4 +144,11 @@ Run from the project root: `npm run lint`, `npm test`, `npm run build`. For PDF 
 - **Generic title:** `# Course Syllabus` stays the chapter title; a keyword such as COURSE only acts as a badge when a number follows.
 - **Local image path:** `file:///` images stay flagged in the import report; covered by a test.
 - **Checks:** `npm run lint`, `npm test` (30 files, 176 tests) and `npm run build` pass.
-- **Not yet checked in the running app:** final PDF export for Arabic and tags in a browser, and the visual look of the code block and bold text.
+- **Checked in the running app and real PDF (built server at port 3100):**
+  - Imported a test file into the CV template: title stayed "Course Syllabus", no "CHAPTER 1" badge, 7 staged blocks, bold and italic in the preview, code text kept as one block with a monospace font.
+  - Export gave 1 page, 2,255,416 bytes. The catalog has `/StructTreeRoot`, `/MarkInfo` and `/Lang` (`en-US`). The structure tree has 7 tags: H2, H2, L, H2, P, H2, P.
+  - The PDF embeds `NotoSansArabic-Regular` with 265 Arabic map entries and draws the Arabic sentence with 6 text runs near the end of the page.
+  - Code is drawn with `FiraCode-Regular` in two lines; the extracted text has `def`, `mean(values):`, `return`, `sum(values)`, `/`, `len(values)` and no backtick.
+  - Bold and italic text are present in the preview DOM (`strong` and `em`).
+  - Note: the old port 5173 preview is a plain Vite server without `/api/font-ttf`; it returns HTML for fonts, so PDFs there fall back to built-in fonts and lose Arabic. Use `npm run dev` (port 3000) or the built server to test fonts.
+  - The visible look on screen was not fully checked because the test tab was hidden; the page structure and styles were checked through the DOM and the exported PDF.
