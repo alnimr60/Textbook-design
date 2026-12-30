@@ -104,6 +104,8 @@ export interface TextbookRendererProps {
   editing?: RendererEditingHooks;
   /** Reports how many pages the renderer currently paginates into (preview and staging alike). */
   onPageCountChange?: (count: number) => void;
+  /** Preview: add a blank page before this chapter (book start on a right-hand page). */
+  blankRectoPage?: boolean;
 }
 
 const TEXT_MENU_CHOICES: Array<{ id: BlockTypeChoice; label: string; group: 'Text' }> = [
@@ -708,7 +710,8 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   onBlockTypeChoice,
   boxMenu,
   editing,
-  onPageCountChange
+  onPageCountChange,
+  blankRectoPage = false
 }) => {
   const docStyle = useMemo(() => resolveDocumentStyle(config), [config]);
   const theme = docStyle.theme;
@@ -918,11 +921,16 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
       config,
       Boolean(metadata.chapterSubtitle),
       Boolean(isTopEpigraph),
-      activeMetrics
+      activeMetrics,
+      1,
+      blankRectoPage
     );
-  }, [bodyBlocks, config, metadata.chapterSubtitle, isTopEpigraph, activeMetrics]);
+  }, [bodyBlocks, config, metadata.chapterSubtitle, isTopEpigraph, activeMetrics, blankRectoPage]);
 
   const totalPages = pages.length;
+  // A blank page before the chapter does not count in "Page X of Y".
+  const lastContentPage = pages.filter((p) => !p.isBlank).slice(-1)[0];
+  const totalDisplayPages = lastContentPage?.pageNumber || totalPages;
 
   // Page number of each heading, used by the table-of-contents block.
   const tocPageMap = useMemo(() => {
@@ -1354,7 +1362,14 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   padding: pageSheetPadding,
                   backgroundColor: paperBg
                 }}
-              />
+              >
+                <div
+                  aria-hidden="true"
+                  className="no-print h-full flex items-center justify-center text-center text-[11px] tracking-wide text-neutral-400"
+                >
+                  Blank page · the chapter starts on a right-hand page
+                </div>
+              </div>
             </div>
           );
         }
@@ -1415,7 +1430,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
                   </span>
                   {docStyle.header.showPageNumber && (
                     <span className="font-mono font-bold shrink-0 leading-normal">
-                      Page {pageLabel} of {totalPages}
+                      Page {pageLabel} of {totalDisplayPages}
                     </span>
                   )}
                 </div>

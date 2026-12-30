@@ -2340,6 +2340,10 @@ export async function downloadDirectPdf(
   }
 
   const totalPages = sheets.length;
+  const printBleedMm = options?.printHouse
+    ? Math.max(0, Math.min(10, options.printHouse.bleedMm ?? 3))
+    : 0;
+  const printBleedPt = (printBleedMm * 72) / 25.4;
   const baseDims = FORMAT_DIMENSIONS_MM[pageFormat] || FORMAT_DIMENSIONS_MM['A4'];
   const dims =
     pageOrientation === 'landscape'
@@ -2414,6 +2418,23 @@ export async function downloadDirectPdf(
 
       const page = pdfDoc.addPage([widthPt, heightPt]);
       anchorPages.push({ page, sheet, sheetRect, pageWidthPt: widthPt, pageHeightPt: heightPt });
+
+      // Bleed area: extend the paper colour past the trim edge, under all other layers.
+      if (printBleedPt > 0) {
+        try {
+          const sheetStyle = window.getComputedStyle(sheet);
+          const bg = colorConv.parse(sheetStyle.backgroundColor || '#ffffff', 1);
+          page.drawRectangle({
+            x: -printBleedPt,
+            y: -printBleedPt,
+            width: widthPt + printBleedPt * 2,
+            height: heightPt + printBleedPt * 2,
+            color: bg.a > 0.01 ? toPdfRgb(bg) : rgb(1, 1, 1)
+          });
+        } catch {
+          // Bleed background is optional; the page still exports
+        }
+      }
 
       // Layer 1: Paper fill, backgrounds, rounded cards, borders, hairline dividers, table rules
       drawVectorBoxesAndBorders(page, sheet, sheetRect, widthPt, heightPt, colorConv);

@@ -33,6 +33,8 @@ export interface WorkspaceCanvasProps {
   editing: RendererEditingHooks;
   /** 'pages' shows the print pages; 'tablet' and 'phone' show a fluid device preview. */
   previewDevice: 'pages' | 'tablet' | 'phone';
+  /** Preview: add a blank page before this chapter (book start on a right-hand page). */
+  blankRectoPage?: boolean;
   isEmptyDoc: boolean;
   /** Bumped whenever the document is replaced (new/sample/paste/import); clears any half-typed empty-state draft. */
   resetKey: number;
@@ -106,6 +108,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   onBlockTypeChoice,
   editing,
   previewDevice,
+  blankRectoPage,
   isEmptyDoc,
   resetKey,
   onEmptyDraftCommit,
@@ -554,6 +557,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
                   boxMenu={boxMenu}
                   editing={editing}
                   onPageCountChange={onPageCountChange}
+                  blankRectoPage={blankRectoPage}
                 />
               )}
             </div>

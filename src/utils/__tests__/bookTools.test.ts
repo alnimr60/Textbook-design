@@ -3,6 +3,7 @@ import { PDFDocument, PDFName } from 'pdf-lib';
 import { findMatches, replaceAllMatches, replaceMatchAt, toggleEmphasis } from '../findReplace';
 import { altTextFromFileName, fitImageSize, isImageFile } from '../imageInsert';
 import { mathToPlainText, parseMath, splitInlineMath } from '../mathNotation';
+import { sanitizeInlineText } from '../textSanitize';
 import { labelFrontMatterPages, paginateBlocks, toRoman } from '../paginator';
 import { createDefaultConfig } from '../chapterStorage';
 import {
@@ -64,6 +65,13 @@ describe('LaTeX and inline math', () => {
     expect(parts[2].value).toBe(' and price $5.');
   });
 
+  it('keeps inline $...$ math through the inline text cleaner', () => {
+    expect(sanitizeInlineText('Area $x^2 + y^2 = r^2$ and price $5.')).toBe(
+      'Area $x^2 + y^2 = r^2$ and price $5.'
+    );
+    expect(sanitizeInlineText('Use $\\frac{a}{b}$ here')).toBe('Use $\\frac{a}{b}$ here');
+  });
+
   it('reads function names and accents', () => {
     expect(mathToPlainText('\\sin x + \\cos y')).toBe('sin x + cos y');
     expect(mathToPlainText('\\vec{v} = \\hat{x}')).toContain('v');
@@ -103,6 +111,19 @@ describe('book page rules', () => {
     const oddStart = paginateBlocks(blocks, config, false, false, undefined, 3);
     expect(oddStart[0].isBlank).toBeFalsy();
     expect(oddStart[0].pageNumber).toBe(3);
+  });
+
+  it('prepends a preview blank page without changing chapter page numbers', () => {
+    const config = { ...createDefaultConfig(), chapterStartsRecto: true };
+    const blocks: ParsedBlock[] = [
+      { id: 'blk-1', type: 'paragraph', rawText: 'A short paragraph on a new chapter.' }
+    ];
+    const pages = paginateBlocks(blocks, config, false, false, undefined, 1, true);
+    expect(pages[0].isBlank).toBe(true);
+    expect(pages[0].isFirstPage).toBe(false);
+    expect(pages[1].isBlank).toBeFalsy();
+    expect(pages[1].pageNumber).toBe(1);
+    expect(pages[pages.length - 1].pageNumber).toBe(pages.length - 1);
   });
 
   it('adds a blank page between chapters in the merged book PDF', async () => {

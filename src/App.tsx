@@ -77,6 +77,7 @@ import { PdfReadyModal } from './components/PdfReadyModal';
 import { WritingGoalBar } from './components/WritingGoalBar';
 import { TourCard } from './components/TourCard';
 import { TextbookRenderer, type RendererEditingHooks } from './components/TextbookRenderer';
+import { ChapterPageProbe } from './components/ChapterPageProbe';
 
 /** Theme + font each example chapter opens with. */
 const SAMPLE_THEMES: Record<string, Partial<TextbookConfig>> = {
@@ -331,6 +332,22 @@ export default function App() {
     () => buildOutline(activeMetadata.chapterTitle, blocks),
     [activeMetadata.chapterTitle, blocks]
   );
+
+  // Book rule: the preview shows a blank page when this chapter starts on a left-hand page.
+  const [chapterPageCounts, setChapterPageCounts] = useState<Record<string, number>>({});
+  const activeChapterIndex = book.chapters.findIndex((c) => c.id === activeChapterId);
+  const previousChapters = useMemo(
+    () => (activeChapterIndex > 0 ? book.chapters.slice(0, activeChapterIndex).filter(chapterHasContent) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [book.chapters, activeChapterIndex]
+  );
+  const probeCountsReady = previousChapters.every((c) => chapterPageCounts[c.id] !== undefined);
+  const previousPageTotal = previousChapters.reduce((sum, c) => sum + (chapterPageCounts[c.id] || 0), 0);
+  const previewBlankRecto =
+    config.chapterStartsRecto && probeCountsReady && previousPageTotal % 2 === 1;
+  const handleChapterPageCount = useCallback((id: string, count: number) => {
+    setChapterPageCounts((prev) => (prev[id] === count ? prev : { ...prev, [id]: count }));
+  }, []);
 
   const isEmptyDoc = !doc.rawText.trim() && doc.extraBlocks.length === 0;
   const selectedBlock = useMemo(
@@ -1629,6 +1646,7 @@ export default function App() {
             onBlockTypeChoice={handleBlockTypeChoice}
             editing={editingHooks}
             previewDevice={previewDevice}
+            blankRectoPage={previewBlankRecto}
             isEmptyDoc={isEmptyDoc}
             resetKey={resetKey}
             onEmptyDraftCommit={handleEmptyDraftCommit}
@@ -1787,6 +1805,15 @@ export default function App() {
             <span className="text-[10px] font-semibold">Add</span>
           </button>
         </nav>
+      )}
+
+      {/* Off-screen page probes: count pages of earlier chapters for the recto rule */}
+      {config.chapterStartsRecto && previousChapters.length > 0 && (
+        <div id="textbook-book-probe" aria-hidden="true">
+          {previousChapters.map((chapter) => (
+            <ChapterPageProbe key={chapter.id} chapter={chapter} onCount={handleChapterPageCount} />
+          ))}
+        </div>
       )}
 
       {/* Off-screen export staging (no editing chrome, never visible) */}

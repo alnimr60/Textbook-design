@@ -271,12 +271,36 @@ export function cleanLatexMathAndUnits(text: string): string {
  */
 export function sanitizeInlineText(text: string): string {
   if (!text) return '';
-  const cleanLatex = cleanLatexMathAndUnits(text);
-  return cleanLatex
+  // Keep inline `$...$` math as written, so the page renderer can typeset it.
+  const mathSpans: string[] = [];
+  let masked = '';
+  let last = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text[i] === '$' && text[i + 1] !== '$' && text[i - 1] !== '$') {
+      const close = text.indexOf('$', i + 1);
+      if (close > i + 1) {
+        const inner = text.slice(i + 1, close);
+        const isMath = !/[\n]/.test(inner) && !/^\s|\s$/.test(inner) && /[A-Za-z0-9\\^_{}]/.test(inner);
+        if (isMath) {
+          masked += `${text.slice(last, i)}@@INLINEMATH-${mathSpans.length}-END@@`;
+          mathSpans.push(inner);
+          i = close + 1;
+          last = i;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+  masked += text.slice(last);
+  const cleaned = cleanLatexMathAndUnits(masked)
     .replace(/(\d+)\\\./g, '$1.')
     .replace(/(\d+)\\\)/g, '$1)')
     .replace(/\\([*_[\]()#+\-.!%&<>~{}≥≤±×·÷≈≠≡≃∝∞≪≫→←↔⇒↑↓°α-ωΑ-ΩΔΩ])/g, '$1')
     .replace(/【(\d+)(?::\d+)?†source】/g, '[$1]');
+  if (mathSpans.length === 0) return cleaned;
+  return cleaned.replace(/@@INLINEMATH-(\d+)-END@@/g, (_, idx: string) => `$${mathSpans[Number(idx)]}$`);
 }
 
 /**

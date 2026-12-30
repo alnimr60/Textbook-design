@@ -1249,7 +1249,9 @@ export function paginateBlocks(
   hasEpigraph: boolean,
   measuredMetrics?: MeasuredLayoutMetrics,
   /** First page number of this chapter in the book (1 for a chapter on its own). */
-  startPageNumber: number = 1
+  startPageNumber: number = 1,
+  /** Preview: add a blank page before the chapter without changing its page numbers. */
+  prependBlankPage: boolean = false
 ): PageData[] {
   // Filter out any ghost/empty blocks that have zero printable content
   const validBlocks = blocks.filter((b) => {
@@ -1332,8 +1334,9 @@ export function paginateBlocks(
   const pages: PageData[] = [];
   // A chapter must start on a right-hand (odd) page. If the book reaches this
   // chapter on an even page, add a blank page first.
-  if (config.chapterStartsRecto && firstPage % 2 === 0) {
-    pages.push({ pageNumber: firstPage, isFirstPage: false, isBlank: true, blocks: [] });
+  if (prependBlankPage || (config.chapterStartsRecto && firstPage % 2 === 0)) {
+    const blankNumber = prependBlankPage && firstPage % 2 === 1 ? 0 : firstPage;
+    pages.push({ pageNumber: blankNumber, isFirstPage: false, isBlank: true, blocks: [] });
   }
   let currentPageBlocks: ParsedBlock[] = [];
   let currentUsedHeight = 0;
@@ -1481,11 +1484,17 @@ export function paginateBlocks(
   });
 
   // Re-number remaining pages sequentially from the chapter's first page.
-  const numbered = cleanedPages.map((p, i) => ({
-    ...p,
-    pageNumber: firstPage + i,
-    isFirstPage: i === 0
-  }));
+  // A preview blank page stays unnumbered so the chapter numbers match the export.
+  const numbered = cleanedPages.map((p, i) => {
+    if (prependBlankPage && p.isBlank) {
+      return { ...p, pageNumber: 0, isFirstPage: false };
+    }
+    return {
+      ...p,
+      pageNumber: prependBlankPage ? firstPage + i - 1 : firstPage + i,
+      isFirstPage: i === 0
+    };
+  });
   return config.frontMatterRoman ? labelFrontMatterPages(numbered) : numbered;
 }
 
