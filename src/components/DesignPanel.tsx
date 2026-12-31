@@ -217,7 +217,7 @@ const PillChoice: React.FC<{
           key={opt.id}
           type="button"
           onClick={() => onChange(opt.id)}
-          className={`px-2.5 py-2 rounded-xl border text-xs transition-all cursor-pointer active:scale-95 ${
+          className={`min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-xl border text-[13px] sm:text-xs transition-all cursor-pointer active:scale-95 ${
             selected
               ? 'bg-neutral-950 text-white border-neutral-950 font-bold shadow-xs'
               : 'bg-white hover:bg-neutral-50 text-neutral-700 border-neutral-200'
@@ -247,9 +247,9 @@ const ColorField: React.FC<{
             type="button"
             onClick={() => onChange(undefined)}
             title={`Reset to theme (${fallback})`}
-            className="p-1 text-neutral-400 hover:text-neutral-700 rounded cursor-pointer"
+            className="p-2 sm:p-1 text-neutral-400 hover:text-neutral-700 rounded cursor-pointer"
           >
-            <RotateCcw className="w-3 h-3" />
+            <RotateCcw className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
           </button>
         )}
         <span
@@ -261,14 +261,14 @@ const ColorField: React.FC<{
           value={hex}
           onChange={(e) => onChange(e.target.value)}
           aria-label={label}
-          className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
+          className="w-9 h-9 sm:w-7 sm:h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
         />
         <input
           type="text"
           value={value ?? ''}
           placeholder={fallback}
           onChange={(e) => onChange(e.target.value.trim() || undefined)}
-          className="w-[78px] text-[11px] font-mono px-1.5 py-1 rounded-md border border-neutral-200 bg-white text-neutral-700 focus:outline-none focus:border-neutral-400"
+          className="w-[78px] min-h-[44px] sm:min-h-0 text-[11px] font-mono px-1.5 py-1 rounded-md border border-neutral-200 bg-white text-neutral-700 focus:outline-none focus:border-neutral-400"
         />
       </div>
     </div>
@@ -297,7 +297,7 @@ const NumberField: React.FC<{
           const n = parseFloat(e.target.value);
           if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, n)));
         }}
-        className="w-full text-xs px-2 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-800 focus:outline-none focus:border-neutral-500"
+        className="w-full min-h-[44px] sm:min-h-0 text-xs px-2 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-800 focus:outline-none focus:border-neutral-500"
       />
       {unit && <span className="text-[10px] text-neutral-400 w-6 shrink-0">{unit}</span>}
     </div>
@@ -1193,7 +1193,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   };
 
   const quickSetPillClass = (active: boolean) =>
-    `inline-flex items-center gap-1 max-w-[170px] px-2.5 py-1 rounded-full border text-[11px] font-semibold cursor-pointer transition-colors ${
+    `inline-flex items-center gap-1 max-w-[170px] min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-1 rounded-full border text-[12px] sm:text-[11px] font-semibold cursor-pointer transition-colors ${
       active
         ? 'bg-neutral-950 text-white border-neutral-950'
         : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400 hover:text-neutral-950'
@@ -1322,7 +1322,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onActiveTabChange(tab.id)}
-              className={`flex-1 min-w-[52px] py-1.5 px-1.5 rounded-lg text-[10.5px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ${
+              className={`flex-1 min-w-[60px] sm:min-w-[52px] min-h-[52px] sm:min-h-0 py-1.5 px-1.5 rounded-lg text-[10.5px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-white text-neutral-950 shadow-xs border border-neutral-200/80 font-bold'
                   : 'text-neutral-500 hover:text-neutral-900 border border-transparent'
@@ -1348,7 +1348,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 data-quick-set-save
                 onClick={() => handleSaveLook('all')}
                 title="Save the whole current look as a named set"
-                className="inline-flex items-center gap-1 text-[10px] font-semibold px-2 py-1 rounded-l-full border border-r-0 border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-[11px] sm:text-[10px] font-semibold px-3 sm:px-2 py-1 rounded-l-full border border-r-0 border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
                 <Bookmark className="w-3 h-3" /> Save look
               </button>
@@ -1360,7 +1360,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 aria-expanded={scopeMenuOpen}
                 title="Save only one part (for example Heading 1)"
                 onClick={() => setScopeMenuOpen((open) => !open)}
-                className="inline-flex items-center px-1 py-1 rounded-r-full border border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+                className="inline-flex items-center min-h-[44px] sm:min-h-0 px-2 sm:px-1 py-1 rounded-r-full border border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
                 <ChevronDown className="w-3 h-3" />
               </button>
@@ -1381,7 +1381,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       role="menuitem"
                       data-quick-set-scope={scope}
                       onClick={() => handleSaveLook(scope)}
-                      className="w-full text-left px-3 py-2 text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
+                      className="w-full text-left px-3 py-2.5 sm:py-2 min-h-[44px] sm:min-h-0 text-[12px] sm:text-[11px] font-medium text-neutral-700 hover:bg-neutral-50 cursor-pointer"
                     >
                       {QUICK_SET_SCOPE_LABELS[scope]}
                     </button>

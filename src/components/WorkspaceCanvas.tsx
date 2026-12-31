@@ -9,6 +9,7 @@ import {
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
 import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
 import { htmlToPlainTextAndHints } from '../utils/richTextImport';
+import { clampZoom } from '../utils/zoom';
 import { headingToCss, type ResolvedDocumentStyle } from '../utils/styleTokens';
 import {
   TextbookRenderer,
@@ -29,6 +30,8 @@ export interface WorkspaceCanvasProps {
   /** User is viewing at fit-width (true) or a manual zoom (false). */
   fitMode: boolean;
   onFitZoomChange: (fitZoom: number) => void;
+  /** Two-finger pinch sets an absolute zoom percentage. */
+  onPinchZoom?: (zoom: number) => void;
   onPageCountChange: (count: number) => void;
   onBlockTypeChoice?: (overrideKey: string, choice: BlockTypeChoice) => void;
   editing: RendererEditingHooks;
@@ -106,6 +109,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   isPhone,
   fitMode,
   onFitZoomChange,
+  onPinchZoom,
   onPageCountChange,
   onBlockTypeChoice,
   editing,
@@ -167,6 +171,91 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       window.removeEventListener('resize', compute);
     };
   }, [isPhone, sheetWidth, onFitZoomChange, scrollRef]);
+
+  /* ------------------------------------------------------------------ */
+  /* Pinch-to-zoom (two fingers on the page)                             */
+  /* ------------------------------------------------------------------ */
+
+  const zoomRef = useRef(zoomPercent);
+  zoomRef.current = zoomPercent;
+  const pinchRef = useRef<{
+    startDistance: number;
+    startZoom: number;
+    lastZoom: number;
+  } | null>(null);
+  const pendingPinchScrollRef = useRef<{ left: number; top: number } | null>(null);
+  const suppressPinchClickRef = useRef(false);
+
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || !onPinchZoom) return;
+
+    const distanceOf = (touches: TouchList) =>
+      Math.hypot(
+        touches[0].clientX - touches[1].clientX,
+        touches[0].clientY - touches[1].clientY
+      );
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length < 2) return;
+      pinchRef.current = {
+        startDistance: Math.max(1, distanceOf(e.touches)),
+        startZoom: zoomRef.current,
+        lastZoom: zoomRef.current
+      };
+      suppressPinchClickRef.current = true;
+      // Cancel any long-press block menu that was starting on the first finger.
+      window.dispatchEvent(new CustomEvent('pixelhint:pinch-cancel'));
+      e.preventDefault();
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      const pinch = pinchRef.current;
+      if (!pinch || e.touches.length < 2) return;
+      e.preventDefault();
+      const rect = scroller.getBoundingClientRect();
+      const focalX = (e.touches[0].clientX + e.touches[1].clientX) / 2 - rect.left;
+      const focalY = (e.touches[0].clientY + e.touches[1].clientY) / 2 - rect.top;
+      const nextZoom = clampZoom(pinch.startZoom * (distanceOf(e.touches) / pinch.startDistance));
+      if (nextZoom === pinch.lastZoom) return;
+      const ratio = nextZoom / pinch.lastZoom;
+      pendingPinchScrollRef.current = {
+        left: (scroller.scrollLeft + focalX) * ratio - focalX,
+        top: (scroller.scrollTop + focalY) * ratio - focalY
+      };
+      pinch.lastZoom = nextZoom;
+      onPinchZoom(nextZoom);
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length >= 2) return;
+      pinchRef.current = null;
+      window.setTimeout(() => {
+        suppressPinchClickRef.current = false;
+      }, 350);
+    };
+
+    scroller.addEventListener('touchstart', onTouchStart, { capture: true, passive: false });
+    scroller.addEventListener('touchmove', onTouchMove, { capture: true, passive: false });
+    scroller.addEventListener('touchend', onTouchEnd, { capture: true, passive: true });
+    scroller.addEventListener('touchcancel', onTouchEnd, { capture: true, passive: true });
+    return () => {
+      scroller.removeEventListener('touchstart', onTouchStart, true);
+      scroller.removeEventListener('touchmove', onTouchMove, true);
+      scroller.removeEventListener('touchend', onTouchEnd, true);
+      scroller.removeEventListener('touchcancel', onTouchEnd, true);
+    };
+  }, [onPinchZoom, scrollRef]);
+
+  // Keep the pinch point under the fingers once React applies the new zoom.
+  useLayoutEffect(() => {
+    const adjust = pendingPinchScrollRef.current;
+    const scroller = scrollRef.current;
+    if (!adjust || !scroller) return;
+    pendingPinchScrollRef.current = null;
+    scroller.scrollLeft = Math.max(0, adjust.left);
+    scroller.scrollTop = Math.max(0, adjust.top);
+  }, [zoomPercent, scrollRef]);
 
   /* ------------------------------------------------------------------ */
   /* Track unscaled height of the page stack so the scaled preview wraps */
@@ -424,9 +513,19 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       <div
         ref={scrollRef}
         data-workspace-scroller
-        onClick={onBackgroundClick}
-        className="h-full w-full overflow-auto overscroll-contain focus:outline-none"
-        style={{ padding: isPhone ? '12px 8px 36px' : '28px 28px 48px' }}
+        onClick={() => {
+          if (suppressPinchClickRef.current) {
+            suppressPinchClickRef.current = false;
+            return;
+          }
+          onBackgroundClick();
+        }}
+        className="h-full w-full overflow-auto overscroll-contain focus:outline-none workspace-scroller"
+        style={{
+          padding: isPhone
+            ? '12px 8px calc(36px + env(safe-area-inset-bottom, 0px) + var(--app-keyboard-inset, 0px))'
+            : '28px 28px 48px'
+        }}
       >
         {!isEmptyDoc && previewDevice !== 'pages' ? (
           <div

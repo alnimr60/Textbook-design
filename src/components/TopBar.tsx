@@ -352,13 +352,13 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Phone top bar */}
-      <div className="lg:hidden flex items-center gap-1 h-12 px-2">
+      <div className="lg:hidden flex items-center gap-1 h-14 px-2">
         <button
           type="button"
           onClick={onOpenDrawer}
           title="Outline and document menu"
           aria-label="Outline and document menu"
-          className={`${iconButton} w-10 h-10 shrink-0`}
+          className={`${iconButton} w-11 h-11 shrink-0`}
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -376,9 +376,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           disabled={!canUndo}
           title="Undo"
           aria-label="Undo"
-          className={`${iconButton} w-9 h-10 shrink-0`}
+          className={`${iconButton} w-10 h-11 shrink-0`}
         >
-          <Undo2 className="w-4 h-4" />
+          <Undo2 className="w-5 h-5" />
         </button>
         <button
           type="button"
@@ -386,9 +386,9 @@ export const TopBar: React.FC<TopBarProps> = ({
           disabled={!canRedo}
           title="Redo"
           aria-label="Redo"
-          className={`${iconButton} w-9 h-10 shrink-0`}
+          className={`${iconButton} w-10 h-11 shrink-0`}
         >
-          <Redo2 className="w-4 h-4" />
+          <Redo2 className="w-5 h-5" />
         </button>
 
         <button
@@ -396,12 +396,12 @@ export const TopBar: React.FC<TopBarProps> = ({
           onClick={onExportPdf}
           disabled={isExporting}
           title={exportProgress?.message || 'Export a vector PDF'}
-          className="inline-flex items-center gap-1.5 h-9 px-3.5 ml-0.5 rounded-lg bg-neutral-900 text-white text-xs font-bold hover:bg-neutral-800 disabled:opacity-60 cursor-pointer shrink-0"
+          className="inline-flex items-center gap-1.5 min-h-[44px] px-3.5 ml-0.5 rounded-lg bg-neutral-900 text-white text-xs font-bold hover:bg-neutral-800 disabled:opacity-60 cursor-pointer shrink-0"
         >
           {isExporting ? (
-            <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            <Loader2 className="w-4 h-4 animate-spin" />
           ) : (
-            <Download className="w-3.5 h-3.5" />
+            <Download className="w-4 h-4" />
           )}
           <span>PDF</span>
         </button>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { BookOpen, ListTree, Plus, SlidersHorizontal, X } from 'lucide-react';
+import { BookOpen, Camera, ImagePlus, ListTree, Plus, SlidersHorizontal, X } from 'lucide-react';
 import {
   BlockTypeChoice,
   ChapterMetadata,
@@ -22,7 +22,8 @@ import { buildImportReport, type ImportReport, type ImportReviewItem } from './u
 import { ImportReportModal } from './components/ImportReportModal';
 import { FindReplaceBar } from './components/FindReplaceBar';
 import type { FindMatch } from './utils/findReplace';
-import { altTextFromFileName, imageFileToDataUrl, isImageFile } from './utils/imageInsert';
+import { imageAltFromFileName, imageFileToDataUrl, isImageFile } from './utils/imageInsert';
+import { clampZoom, ZOOM_MAX, ZOOM_MIN } from './utils/zoom';
 import {
   hydrateImagesFromBook,
   LOCAL_STORAGE_LIMIT_BYTES,
@@ -35,8 +36,10 @@ import { getPageDimensionsMm } from './utils/pageSizes';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import {
   downloadDirectPdf,
+  downloadDirectImages,
   type PdfExportProgress,
-  type PdfExportResult
+  type PdfExportResult,
+  type PdfExportImageFormat
 } from './utils/pdfExport';
 import { downloadEpub } from './utils/epubExport';
 import { applySmartTypographyToDoc } from './utils/smartTypography';
@@ -77,6 +80,7 @@ import { BookPanel, type BookStorageStatus } from './components/BookPanel';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
 import { DesignPanel, type DesignTab } from './components/DesignPanel';
 import { PdfReadyModal } from './components/PdfReadyModal';
+import { PdfExportOptionsModal, DEFAULT_EXPORT_SETTINGS, type ExportSettings } from './components/PdfExportOptionsModal';
 import { WritingGoalBar } from './components/WritingGoalBar';
 import { TourCard } from './components/TourCard';
 import { TextbookRenderer, type RendererEditingHooks } from './components/TextbookRenderer';
@@ -134,9 +138,6 @@ function isSameValue(a: unknown, b: unknown): boolean {
     return false;
   }
 }
-
-const ZOOM_MIN = 40;
-const ZOOM_MAX = 200;
 
 /**
  * Waits for the next paint. A hidden tab pauses animation frames, so a short
@@ -266,6 +267,15 @@ export default function App() {
   const [isExporting, setIsExporting] = useState(false);
   const [exportProgress, setExportProgress] = useState<ExportProgressInfo | null>(null);
   const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
+  const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
+  const [exportSettings, setExportSettings] = useState<ExportSettings>(() => {
+    try {
+      const raw = localStorage.getItem('exportSettings');
+      return raw ? { ...DEFAULT_EXPORT_SETTINGS, ...JSON.parse(raw) } : DEFAULT_EXPORT_SETTINGS;
+    } catch {
+      return DEFAULT_EXPORT_SETTINGS;
+    }
+  });
   const [importReport, setImportReport] = useState<ImportReport | null>(null);
   const [findOpen, setFindOpen] = useState(false);
   const [tourOpen, setTourOpen] = useState(shouldShowTour);
@@ -274,11 +284,14 @@ export default function App() {
   const [assetsVersion, setAssetsVersion] = useState(0);
   const [saveInfo, setSaveInfo] = useState<SaveBookInfo | null>(null);
   const [imageStoreFailed, setImageStoreFailed] = useState(false);
+  /** Phone picture chooser: take a photo or pick from the library. */
+  const [imageSourceOpen, setImageSourceOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const backupInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
   const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -456,6 +469,34 @@ export default function App() {
 
   // A failed image write shows a warning in the book panel.
   useEffect(() => onImageStoreError(() => setImageStoreFailed(true)), []);
+
+  // Phone keyboard: keep layout above the on-screen keyboard (visualViewport).
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const root = document.documentElement;
+    let raf = 0;
+    const update = () => {
+      cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(() => {
+        const inset = Math.max(0, window.innerHeight - vv.height - vv.offsetTop);
+        root.style.setProperty('--app-keyboard-inset', `${Math.round(inset)}px`);
+        root.style.setProperty('--app-vvh', `${Math.round(vv.height)}px`);
+      });
+    };
+    update();
+    vv.addEventListener('resize', update);
+    vv.addEventListener('scroll', update);
+    window.addEventListener('orientationchange', update);
+    return () => {
+      cancelAnimationFrame(raf);
+      vv.removeEventListener('resize', update);
+      vv.removeEventListener('scroll', update);
+      window.removeEventListener('orientationchange', update);
+      root.style.removeProperty('--app-keyboard-inset');
+      root.style.removeProperty('--app-vvh');
+    };
+  }, []);
 
   useEffect(() => {
     const flush = () =>
@@ -830,7 +871,7 @@ export default function App() {
     setIsExporting(true);
     setExportProgress({ current: 0, total: 1, message: 'Exporting book…' });
     try {
-      const parts: Array<{ title: string; blob: Blob }> = [];
+      const parts: Array<{ title: string; blob: Blob; warnings: string[] }> = [];
       let donePages = 0;
       for (let i = 0; i < chapters.length; i++) {
         const chapter = chapters[i];
@@ -850,12 +891,21 @@ export default function App() {
           chapter.config.pageOrientation || 'portrait',
           {
             download: false,
+            quality: exportSettings.quality,
+            bookmarks: exportSettings.bookmarks,
+            password: exportSettings.password || undefined,
+            watermarkText: exportSettings.watermarkText || undefined,
+            metadata: {
+              author: exportSettings.author || chapter.config.titlePageName || undefined,
+              subject: exportSettings.subject || undefined,
+              keywords: exportSettings.keywords || undefined
+            },
             printHouse: chapter.config.printCropMarks
               ? { cropMarks: true, bleedMm: chapter.config.printBleedMm ?? 3 }
               : undefined
           }
         );
-        parts.push({ title, blob: result.blob });
+        parts.push({ title, blob: result.blob, warnings: result.warnings || [] });
         URL.revokeObjectURL(result.blobUrl);
         donePages += result.totalPages;
       }
@@ -871,6 +921,8 @@ export default function App() {
         },
         { chapterStartsRecto: Boolean(chapters[0]?.config.chapterStartsRecto) }
       );
+      const bookWarnings = Array.from(new Set(parts.flatMap((part) => part.warnings)));
+      merged.warnings = bookWarnings;
       downloadPdfResult(merged);
       setPdfReadyResult(merged);
       showNotice(`Book PDF exported: ${merged.filename}`);
@@ -1036,7 +1088,24 @@ export default function App() {
     if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
     setDrawerOpen(false);
     setSheetOpen(false);
+    if (isPhone) {
+      setImageSourceOpen(true);
+      return;
+    }
     imageInputRef.current?.click();
+  };
+
+  /** Opens the camera or the photo library, for adding or replacing a picture. */
+  const pickImageSource = (source: 'camera' | 'library', targetId: string | null) => {
+    replaceTargetRef.current = targetId;
+    setImageSourceOpen(false);
+    const input =
+      source === 'camera'
+        ? cameraInputRef.current
+        : targetId
+        ? replaceImageInputRef.current
+        : imageInputRef.current;
+    input?.click();
   };
 
   const handleImagePicked = async (file: File | null | undefined) => {
@@ -1059,7 +1128,7 @@ export default function App() {
       }
       while (used.has(`img-${n}`)) n += 1;
       const id = `img-${n}`;
-      const alt = altTextFromFileName(file.name) || 'Image';
+      const alt = imageAltFromFileName(file.name);
       const block: ParsedBlock = {
         id,
         overrideKey: `extra:${id}`,
@@ -1081,6 +1150,7 @@ export default function App() {
       showNotice('Could not add that image. Please try another file.');
     } finally {
       if (imageInputRef.current) imageInputRef.current.value = '';
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
     }
   };
 
@@ -1088,13 +1158,17 @@ export default function App() {
   const handleReplaceImageClick = (blockId: string) => {
     const active = document.activeElement as HTMLElement | null;
     if (active && typeof active.blur === 'function' && isTypingTarget(active)) active.blur();
+    setDrawerOpen(false);
+    setSheetOpen(false);
     replaceTargetRef.current = blockId;
+    if (isPhone) {
+      setImageSourceOpen(true);
+      return;
+    }
     replaceImageInputRef.current?.click();
   };
 
-  const handleReplaceImagePicked = async (file: File | null | undefined) => {
-    const targetId = replaceTargetRef.current;
-    replaceTargetRef.current = null;
+  const handleReplaceImagePicked = async (file: File | null | undefined, targetId: string | null) => {
     if (!file || !targetId) return;
     if (!isImageFile(file)) {
       showNotice('That file is not an image.');
@@ -1117,7 +1191,9 @@ export default function App() {
       console.error('Image replace failed:', err);
       showNotice('Could not replace that image. Please try another file.');
     } finally {
+      replaceTargetRef.current = null;
       if (replaceImageInputRef.current) replaceImageInputRef.current.value = '';
+      if (cameraInputRef.current) cameraInputRef.current.value = '';
     }
   };
 
@@ -1241,8 +1317,14 @@ export default function App() {
   const zoomBy = (delta: number) => {
     const base = fitMode ? fitZoom : manualZoom;
     setFitMode(false);
-    setManualZoom(Math.min(ZOOM_MAX, Math.max(ZOOM_MIN, base + delta)));
+    setManualZoom(clampZoom(base + delta));
   };
+
+  /** Pinch-to-zoom sets the zoom directly and leaves fit-width mode. */
+  const handlePinchZoom = useCallback((zoom: number) => {
+    setFitMode(false);
+    setManualZoom(clampZoom(zoom));
+  }, []);
 
   const handleApplySelectedType = (choice: BlockTypeChoice) => {
     if (!selectedBlock) return;
@@ -1351,8 +1433,14 @@ export default function App() {
   /* PDF export                                                          */
   /* ------------------------------------------------------------------ */
 
-  const handleExportPdf = async () => {
+  const handleExportPdf = async (settings: ExportSettings = exportSettings) => {
     if (isExporting) return;
+    setExportSettings(settings);
+    try {
+      localStorage.setItem('exportSettings', JSON.stringify(settings));
+    } catch {
+      // Ignore storage errors.
+    }
 
     // 1. Commit any open in-place editor (blur fires the editor's save).
     const active = document.activeElement as HTMLElement | null;
@@ -1378,9 +1466,41 @@ export default function App() {
         return;
       }
 
-      const printHouse = config.printCropMarks
+      const usePrintHouse = settings.preset === 'print' || config.printCropMarks;
+      const printHouse = usePrintHouse
         ? { cropMarks: true, bleedMm: config.printBleedMm ?? 3 }
         : undefined;
+      const options = {
+        printHouse,
+        quality: settings.quality,
+        pageRange: settings.pageRange,
+        bookmarks: settings.bookmarks,
+        password: settings.password || undefined,
+        watermarkText: settings.watermarkText || undefined,
+        metadata: {
+          author: settings.author || config.titlePageName || undefined,
+          subject: settings.subject || undefined,
+          keywords: settings.keywords || undefined
+        }
+      };
+
+      if (settings.exportAs !== 'pdf') {
+        const imageResult = await downloadDirectImages(
+          activeMetadata.chapterTitle || 'Textbook_Chapter',
+          settings.exportAs as PdfExportImageFormat,
+          (progress: PdfExportProgress) => {
+            setExportProgress({
+              current: progress.currentPage,
+              total: progress.totalPages,
+              message: progress.message
+            });
+          },
+          { ...options, download: true }
+        );
+        showNotice(`Exported ${imageResult.filenames.length} image${imageResult.filenames.length === 1 ? '' : 's'}.`);
+        return;
+      }
+
       const result = await downloadDirectPdf(
         activeMetadata.chapterTitle || 'Textbook_Chapter',
         config.pageFormat,
@@ -1392,7 +1512,7 @@ export default function App() {
           });
         },
         config.pageOrientation || 'portrait',
-        printHouse ? { printHouse } : undefined
+        options
       );
       setPdfReadyResult(result);
     } catch (err) {
@@ -1547,7 +1667,7 @@ export default function App() {
               type="button"
               onClick={() => handleLoadTemplate(template.id)}
               title={template.description}
-              className="px-2 py-1.5 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+              className="min-h-[44px] px-3 py-2 rounded-lg border border-neutral-200 bg-white text-[12px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
             >
               {template.name}
             </button>
@@ -1564,12 +1684,12 @@ export default function App() {
               key={sample.id}
               type="button"
               onClick={() => handleLoadSample(sample.id)}
-              className="w-full text-left px-2 py-1.5 rounded-lg hover:bg-neutral-50 cursor-pointer block"
+              className="w-full text-left px-3 py-2.5 min-h-[48px] rounded-lg hover:bg-neutral-50 active:bg-neutral-100 cursor-pointer block"
             >
-              <span className="block text-[11.5px] font-semibold text-neutral-800 truncate">
+              <span className="block text-xs font-semibold text-neutral-800 truncate">
                 {sample.name}
               </span>
-              <span className="block text-[10px] text-neutral-400 truncate">{sample.field}</span>
+              <span className="block text-[11px] text-neutral-400 truncate">{sample.field}</span>
             </button>
           ))}
         </div>
@@ -1579,14 +1699,14 @@ export default function App() {
           type="button"
           onClick={handleImportClick}
           disabled={isImporting}
-          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
         >
           {isImporting ? 'Importing…' : 'Import file'}
         </button>
         <button
           type="button"
           onClick={handleNewDocument}
-          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
         >
           New document
         </button>
@@ -1594,21 +1714,21 @@ export default function App() {
           type="button"
           onClick={() => void handleExportEpub()}
           disabled={isExporting}
-          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
         >
           Export EPUB
         </button>
         <button
           type="button"
           onClick={handleSmartQuotes}
-          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
         >
           Smart quotes
         </button>
         <button
           type="button"
           onClick={handleAddImageClick}
-          className="h-9 rounded-lg border border-neutral-200 bg-white text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer col-span-2"
         >
           Add image
         </button>
@@ -1622,7 +1742,7 @@ export default function App() {
 
   return (
     <div
-      className="flex flex-col h-screen h-[100dvh] w-full bg-white text-neutral-900 overflow-hidden font-sans"
+      className="flex flex-col h-screen h-[100dvh] w-full bg-white text-neutral-900 overflow-hidden font-sans app-viewport"
       style={
         {
           '--print-page-width': `${activeFormatMm.width}mm`,
@@ -1647,7 +1767,7 @@ export default function App() {
         onLoadTemplate={handleLoadTemplate}
         onImportClick={handleImportClick}
         onNewDocument={handleNewDocument}
-        onExportPdf={handleExportPdf}
+        onExportPdf={() => setExportOptionsOpen(true)}
         onExportEpub={() => void handleExportEpub()}
         onSmartQuotes={handleSmartQuotes}
         isExporting={isExporting}
@@ -1694,6 +1814,7 @@ export default function App() {
             isPhone={isPhone}
             fitMode={fitMode}
             onFitZoomChange={setFitZoom}
+            onPinchZoom={handlePinchZoom}
             onPageCountChange={setPreviewPageCount}
             onBlockTypeChoice={handleBlockTypeChoice}
             editing={editingHooks}
@@ -1820,6 +1941,45 @@ export default function App() {
         )}
       </main>
 
+      {/* Phone zoom bar: only when zoomed in/out (pinch or buttons) */}
+      {isPhone && !fitMode && (
+        <div
+          className="shrink-0 flex items-center justify-center gap-2 h-12 px-3 bg-white border-t border-neutral-200/90 text-xs text-neutral-600 no-print"
+          aria-label="Zoom"
+          data-phone-zoom-bar
+        >
+          <button
+            type="button"
+            onClick={() => zoomBy(-10)}
+            disabled={manualZoom <= ZOOM_MIN}
+            aria-label="Zoom out"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-lg hover:bg-neutral-100 disabled:opacity-35 cursor-pointer touch-manipulation"
+          >
+            <span className="text-lg font-semibold leading-none">−</span>
+          </button>
+          <span className="w-12 text-center tabular-nums font-semibold text-neutral-900" data-testid="zoom-value">
+            {effectiveZoom}%
+          </span>
+          <button
+            type="button"
+            onClick={() => zoomBy(10)}
+            disabled={manualZoom >= ZOOM_MAX}
+            aria-label="Zoom in"
+            className="w-11 h-11 inline-flex items-center justify-center rounded-lg hover:bg-neutral-100 disabled:opacity-35 cursor-pointer touch-manipulation"
+          >
+            <Plus className="w-4 h-4" />
+          </button>
+          <span aria-hidden="true" className="text-neutral-300">·</span>
+          <button
+            type="button"
+            onClick={() => setFitMode(true)}
+            className="min-h-[44px] px-2 rounded-lg text-xs font-semibold text-neutral-700 hover:bg-neutral-100 cursor-pointer touch-manipulation"
+          >
+            Fit width
+          </button>
+        </div>
+      )}
+
       {/* Phone bottom bar */}
       {isPhone && (
         <nav
@@ -1830,32 +1990,32 @@ export default function App() {
           <button
             type="button"
             onClick={openDrawer}
-            className="flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer"
+            className="min-h-[56px] flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer touch-manipulation"
             aria-label="Outline and document menu"
           >
-            <ListTree className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold">Outline</span>
+            <ListTree className="w-5 h-5" />
+            <span className="text-[11px] font-semibold">Outline</span>
           </button>
           <button
             type="button"
             onClick={openSheet}
-            className={`flex flex-col items-center justify-center gap-0.5 py-2 active:bg-neutral-100 cursor-pointer ${
+            className={`min-h-[56px] flex flex-col items-center justify-center gap-0.5 py-2 active:bg-neutral-100 cursor-pointer touch-manipulation ${
               sheetOpen ? 'text-neutral-950 font-bold' : 'text-neutral-600'
             }`}
             aria-label="Design"
           >
-            <SlidersHorizontal className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold">Design</span>
+            <SlidersHorizontal className="w-5 h-5" />
+            <span className="text-[11px] font-semibold">Design</span>
           </button>
           <button
             type="button"
             onClick={addBlock}
-            className="flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer"
+            className="min-h-[56px] flex flex-col items-center justify-center gap-0.5 py-2 text-neutral-600 active:bg-neutral-100 cursor-pointer touch-manipulation"
             aria-label="Add block"
             title="Add a new paragraph block"
           >
-            <Plus className="w-[18px] h-[18px]" />
-            <span className="text-[10px] font-semibold">Add</span>
+            <Plus className="w-5 h-5" />
+            <span className="text-[11px] font-semibold">Add</span>
           </button>
         </nav>
       )}
@@ -1903,7 +2063,10 @@ export default function App() {
           <div className="ph-fade absolute inset-0 bg-black/35" onClick={closeDrawer} />
           <div
             className="ph-drawer-panel absolute inset-y-0 left-0 w-[86%] max-w-[335px] bg-white shadow-2xl flex flex-col overflow-hidden"
-            style={{ paddingTop: 'env(safe-area-inset-top)' }}
+            style={{
+              paddingTop: 'env(safe-area-inset-top)',
+              maxHeight: 'var(--app-vvh, 100dvh)'
+            }}
           >
             <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-neutral-100 shrink-0">
               <div className="flex items-center gap-2 min-w-0">
@@ -1916,9 +2079,9 @@ export default function App() {
                 type="button"
                 onClick={closeDrawer}
                 aria-label="Close menu"
-                className="w-9 h-9 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+                className="w-11 h-11 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
               >
-                <X className="w-4.5 h-4.5" />
+                <X className="w-5 h-5" />
               </button>
             </div>
             <div className="flex-1 min-h-0">
@@ -1944,20 +2107,24 @@ export default function App() {
         >
           <div className="ph-fade absolute inset-0 bg-black/25" onClick={closeSheet} />
           <div
-            className="ph-sheet-panel absolute inset-x-0 bottom-0 h-[70dvh] max-h-[80dvh] bg-white rounded-t-2xl shadow-2xl border-t border-neutral-200 flex flex-col overflow-hidden"
-            style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}
+            className="ph-sheet-panel absolute inset-x-0 bottom-0 bg-white rounded-t-2xl shadow-2xl border-t border-neutral-200 flex flex-col overflow-hidden"
+            style={{
+              height: 'min(76dvh, calc(var(--app-vvh, 100dvh) - 12px))',
+              maxHeight: 'calc(var(--app-vvh, 100dvh) - 12px)',
+              paddingBottom: 'calc(env(safe-area-inset-bottom) + var(--app-keyboard-inset, 0px))'
+            }}
           >
-            <div className="shrink-0 flex flex-col items-center pt-2 pb-1.5 border-b border-neutral-100">
-              <div className="h-1 w-10 rounded-full bg-neutral-300 mb-1.5" aria-hidden="true" />
+            <div className="shrink-0 flex flex-col items-center pt-2.5 pb-2 border-b border-neutral-100">
+              <div className="h-1 w-10 rounded-full bg-neutral-300 mb-2" aria-hidden="true" />
               <div className="w-full flex items-center justify-between px-4">
                 <span className="text-sm font-bold text-neutral-900">Design</span>
                 <button
                   type="button"
                   onClick={closeSheet}
                   aria-label="Close design panel"
-                  className="w-8 h-8 -my-1 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
+                  className="w-10 h-10 -my-1.5 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer"
                 >
-                  <X className="w-4 h-4" />
+                  <X className="w-5 h-5" />
                 </button>
               </div>
             </div>
@@ -1977,6 +2144,16 @@ export default function App() {
       />
 
       {/* PDF ready modal */}
+      <PdfExportOptionsModal
+        isOpen={exportOptionsOpen}
+        initial={exportSettings}
+        onClose={() => setExportOptionsOpen(false)}
+        onExport={(settings) => {
+          setExportOptionsOpen(false);
+          handleExportPdf(settings);
+        }}
+      />
+
       <PdfReadyModal
         isOpen={Boolean(pdfReadyResult)}
         onClose={() => setPdfReadyResult(null)}
@@ -1985,13 +2162,70 @@ export default function App() {
         filename={pdfReadyResult?.filename || 'Textbook_Chapter.pdf'}
         chapterTitle={activeMetadata.chapterTitle}
         totalPages={pdfReadyResult?.totalPages}
+        warnings={pdfReadyResult?.warnings}
       />
+
+      {/* Phone: take a photo or choose one from the photo library */}
+      {imageSourceOpen && (
+        <div
+          className="fixed inset-0 z-[60] flex items-end justify-center bg-black/35 no-print"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Add a picture"
+          onClick={() => {
+            setImageSourceOpen(false);
+            replaceTargetRef.current = null;
+          }}
+        >
+          <div
+            className="ph-sheet-panel w-full max-w-md rounded-t-2xl bg-white p-4 shadow-2xl"
+            style={{ paddingBottom: 'calc(1rem + env(safe-area-inset-bottom))' }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-neutral-300" aria-hidden="true" />
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <span className="text-sm font-bold text-neutral-900">
+                {replaceTargetRef.current ? 'Replace picture' : 'Add a picture'}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setImageSourceOpen(false);
+                  replaceTargetRef.current = null;
+                }}
+                aria-label="Cancel"
+                className="w-10 h-10 -my-1.5 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="grid gap-2">
+              <button
+                type="button"
+                onClick={() => pickImageSource('camera', replaceTargetRef.current)}
+                className="min-h-[52px] px-4 inline-flex items-center gap-3 rounded-xl bg-neutral-900 text-white text-sm font-semibold hover:bg-neutral-800 cursor-pointer touch-manipulation"
+              >
+                <Camera className="w-5 h-5 shrink-0" />
+                <span>Take a photo</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => pickImageSource('library', replaceTargetRef.current)}
+                className="min-h-[52px] px-4 inline-flex items-center gap-3 rounded-xl border border-neutral-200 bg-white text-sm font-semibold text-neutral-800 hover:bg-neutral-50 cursor-pointer touch-manipulation"
+              >
+                <ImagePlus className="w-5 h-5 shrink-0 text-neutral-600" />
+                <span>Choose from photos</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Hidden image input */}
       <input
         ref={imageInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        accept="image/*"
         className="hidden"
         data-testid="image-input"
         onChange={(e) => {
@@ -2000,16 +2234,35 @@ export default function App() {
         }}
       />
 
+      {/* Hidden camera input (capture opens the camera on phones) */}
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="environment"
+        className="hidden"
+        data-testid="camera-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          const targetId = replaceTargetRef.current;
+          replaceTargetRef.current = null;
+          if (targetId) void handleReplaceImagePicked(file, targetId);
+          else void handleImagePicked(file);
+        }}
+      />
+
       {/* Hidden replace-image input */}
       <input
         ref={replaceImageInputRef}
         type="file"
-        accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/svg+xml"
+        accept="image/*"
         className="hidden"
         data-testid="replace-image-input"
         onChange={(e) => {
           const file = e.target.files?.[0];
-          void handleReplaceImagePicked(file);
+          const targetId = replaceTargetRef.current;
+          replaceTargetRef.current = null;
+          void handleReplaceImagePicked(file, targetId);
         }}
       />
 

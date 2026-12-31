@@ -216,6 +216,11 @@ label {
   touch-action: manipulation;
 }
 
+/* Let one finger scroll the page; two fingers are handled by pinch-to-zoom. */
+.workspace-scroller {
+  touch-action: pan-x pan-y;
+}
+
 /* Bottom sheets on phones leave room for the home indicator. */
 .ph-sheet-safe {
   padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));
@@ -223,6 +228,17 @@ label {
 @media (min-width: 640px) {
   .ph-sheet-safe {
     padding-bottom: 1.5rem;
+  }
+}
+
+/* Keyboard-aware layout for phones (values set from visualViewport in App.tsx). */
+.app-viewport {
+  height: 100vh;
+  height: 100dvh;
+}
+@supports (height: 100svh) {
+  .app-viewport {
+    height: var(--app-vvh, 100svh);
   }
 }
 

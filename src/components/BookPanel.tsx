@@ -115,7 +115,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
               if (e.key === 'Escape') setNameDraft(null);
             }}
             aria-label="Book name"
-            className="min-w-0 flex-1 h-8 px-2 rounded-lg border border-neutral-300 text-xs font-semibold text-neutral-900 outline-none focus:border-neutral-500"
+            className="min-w-0 flex-1 h-11 sm:h-8 px-2 rounded-lg border border-neutral-300 text-xs font-semibold text-neutral-900 outline-none focus:border-neutral-500"
           />
         </div>
       ) : (
@@ -123,7 +123,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
           type="button"
           onClick={() => setNameDraft(bookName)}
           title="Change the book name"
-          className="group w-full flex items-center justify-between gap-1 text-left rounded-lg px-2 py-1 hover:bg-neutral-50 cursor-pointer"
+          className="group w-full flex items-center justify-between gap-1 text-left min-h-[44px] sm:min-h-0 rounded-lg px-2 py-1 hover:bg-neutral-50 cursor-pointer"
         >
           <span className="min-w-0 truncate text-xs font-bold text-neutral-900">{bookName}</span>
           <Pencil className="w-3 h-3 text-neutral-400 group-hover:text-neutral-700 shrink-0" />
@@ -148,23 +148,23 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                       if (e.key === 'Escape') setEditingId(null);
                     }}
                     aria-label="Chapter name"
-                    className="min-w-0 flex-1 h-8 px-2 rounded-lg border border-neutral-300 text-xs text-neutral-900 outline-none focus:border-neutral-500"
+                    className="min-w-0 flex-1 h-11 sm:h-8 px-2 rounded-lg border border-neutral-300 text-xs text-neutral-900 outline-none focus:border-neutral-500"
                   />
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => commitChapterRename(chapter.id)}
                     aria-label="Save chapter name"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
+                    className="w-10 h-10 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
                   >
-                    <Check className="w-3.5 h-3.5" />
+                    <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5" />
                   </button>
                   <button
                     type="button"
                     onMouseDown={(e) => e.preventDefault()}
                     onClick={() => setEditingId(null)}
                     aria-label="Cancel chapter rename"
-                    className="w-7 h-7 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
+                    className="w-10 h-10 sm:w-7 sm:h-7 inline-flex items-center justify-center rounded-lg text-neutral-500 hover:bg-neutral-100 cursor-pointer"
                   >
                     <X className="w-3.5 h-3.5" />
                   </button>
@@ -180,7 +180,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                     onClick={() => onSelectChapter(chapter.id)}
                     aria-current={chapter.isActive ? 'true' : undefined}
                     title={chapter.name}
-                    className={`min-w-0 flex-1 flex items-center gap-1.5 text-left px-2 py-1.5 rounded-lg cursor-pointer ${
+                    className={`min-w-0 flex-1 flex items-center gap-1.5 text-left min-h-[44px] sm:min-h-0 px-2 py-1.5 rounded-lg cursor-pointer ${
                       chapter.isActive
                         ? 'text-neutral-950 font-bold'
                         : 'text-neutral-600 hover:text-neutral-950'
@@ -196,9 +196,9 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                     onClick={() => startChapterRename(chapter.id, chapter.name)}
                     aria-label={`Rename ${chapter.name}`}
                     title="Rename chapter"
-                    className="w-6 h-6 inline-flex items-center justify-center rounded text-neutral-400 hover:text-neutral-800 hover:bg-neutral-200/60 cursor-pointer shrink-0"
+                    className="w-10 h-10 sm:w-6 sm:h-6 inline-flex items-center justify-center rounded text-neutral-400 hover:text-neutral-800 hover:bg-neutral-200/60 cursor-pointer shrink-0"
                   >
-                    <Pencil className="w-3 h-3" />
+                    <Pencil className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                   </button>
                   <button
                     type="button"
@@ -208,9 +208,9 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                     title={
                       chapters.length <= 1 ? 'A book needs at least one chapter' : 'Delete chapter'
                     }
-                    className="w-6 h-6 inline-flex items-center justify-center rounded text-neutral-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-neutral-400 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                    className="w-10 h-10 sm:w-6 sm:h-6 inline-flex items-center justify-center rounded text-neutral-400 hover:text-red-700 hover:bg-red-50 disabled:opacity-30 disabled:hover:bg-transparent disabled:hover:text-neutral-400 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <Trash2 className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
                   </button>
                 </div>
               )}
@@ -223,7 +223,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
         type="button"
         onClick={onAddChapter}
         data-testid="add-chapter"
-        className="w-full h-8 inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-neutral-300 text-xs font-semibold text-neutral-600 hover:text-neutral-950 hover:border-neutral-500 cursor-pointer transition-colors"
+        className="w-full min-h-[44px] sm:min-h-0 sm:h-8 inline-flex items-center justify-center gap-1.5 rounded-lg border border-dashed border-neutral-300 text-xs font-semibold text-neutral-600 hover:text-neutral-950 hover:border-neutral-500 cursor-pointer transition-colors"
       >
         <Plus className="w-3.5 h-3.5" />
         <span>Add chapter</span>
@@ -236,7 +236,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
           disabled={isExporting}
           data-testid="export-book-pdf"
           title="Export all chapters as one PDF, in order"
-          className="h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-neutral-900 text-white text-xs font-bold hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-wait cursor-pointer transition-colors"
+          className="min-h-[44px] sm:min-h-0 sm:h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-neutral-900 text-white text-xs font-bold hover:bg-neutral-800 disabled:opacity-60 disabled:cursor-wait cursor-pointer transition-colors"
         >
           <FileDown className="w-3.5 h-3.5" />
           <span>{isExporting ? 'Exporting…' : 'Export book PDF'}</span>
@@ -247,7 +247,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
             onClick={onSaveBackup}
             data-testid="save-book-backup"
             title="Save the whole book to a backup file"
-            className="h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer transition-colors"
+            className="min-h-[44px] sm:min-h-0 sm:h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer transition-colors"
           >
             <Download className="w-3 h-3" />
             <span>Save backup</span>
@@ -257,7 +257,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
             onClick={onOpenBackup}
             data-testid="open-book-backup"
             title="Open a saved book backup file"
-            className="h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer transition-colors"
+            className="min-h-[44px] sm:min-h-0 sm:h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer transition-colors"
           >
             <FolderOpen className="w-3 h-3" />
             <span>Open backup</span>
@@ -303,7 +303,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                   type="button"
                   onClick={onSaveBackup}
                   data-testid="storage-save-backup"
-                  className="h-7 w-full inline-flex items-center justify-center gap-1 rounded-lg bg-amber-900 text-white text-[11px] font-bold hover:bg-amber-800 cursor-pointer transition-colors"
+                  className="min-h-[44px] sm:min-h-0 sm:h-7 w-full inline-flex items-center justify-center gap-1 rounded-lg bg-amber-900 text-white text-[11px] font-bold hover:bg-amber-800 cursor-pointer transition-colors"
                 >
                   <Download className="w-3 h-3" />
                   <span>Save backup now</span>

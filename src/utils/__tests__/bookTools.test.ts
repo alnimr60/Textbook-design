@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PDFDocument, PDFName } from 'pdf-lib';
 import { findMatches, replaceAllMatches, replaceMatchAt, toggleEmphasis } from '../findReplace';
-import { altTextFromFileName, fitImageSize, isImageFile } from '../imageInsert';
+import { altTextFromFileName, fitImageSize, imageAltFromFileName, isImageFile } from '../imageInsert';
 import { mathToPlainText, parseMath, splitInlineMath } from '../mathNotation';
 import { sanitizeInlineText } from '../textSanitize';
 import { labelFrontMatterPages, paginateBlocks, toRoman } from '../paginator';
@@ -54,6 +54,10 @@ describe('local image insert limits', () => {
     expect(isImageFile({ type: 'image/png', name: 'a.png' })).toBe(true);
     expect(isImageFile({ type: '', name: 'photo.JPG' })).toBe(true);
     expect(isImageFile({ type: 'application/pdf', name: 'x.pdf' })).toBe(false);
+    expect(imageAltFromFileName('IMG_4821.JPG')).toBe('Photo');
+    expect(imageAltFromFileName('PXL_20260301_120000.jpg')).toBe('Photo');
+    expect(imageAltFromFileName('growth-chart_final.PNG')).toBe('growth chart final');
+    expect(imageAltFromFileName('')).toBe('Image');
   });
 });
 

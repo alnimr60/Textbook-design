@@ -152,3 +152,53 @@ Run from the project root: `npm run lint`, `npm test`, `npm run build`. For PDF 
   - Bold and italic text are present in the preview DOM (`strong` and `em`).
   - Note: the old port 5173 preview is a plain Vite server without `/api/font-ttf`; it returns HTML for fonts, so PDFs there fall back to built-in fonts and lose Arabic. Use `npm run dev` (port 3000) or the built server to test fonts.
   - The visible look on screen was not fully checked because the test tab was hidden; the page structure and styles were checked through the DOM and the exported PDF.
+
+## 7. Arabic copy and search fix (follow-up)
+
+- **Cause found:** in the real exported PDF, Arabic joined-letter glyphs had no Unicode entry (copy gave `Ļ`, `\x13` or `(cid:315)`). Word order in the file was reading order (right to left) while viewers expect visual (left to right) order with a Unicode map. Words also had no space glyphs, so copied words ran together.
+- **Fix:**
+  - Keep Arabic letter joining but turn off `ccmp`. Letters are then one glyph each with a real Unicode value, not a base shape plus extra dot marks.
+  - Add the extra ligature glyphs (for example lam-alef forms) to the font's Unicode map and width table.
+  - Map joined and isolated Arabic shapes to plain base letters, so search and copy match normal text.
+  - Draw each right-to-left line in visual left-to-right order, as other PDF writers do, and add a space glyph after each word.
+  - Fit each Arabic word to its text box with horizontal scaling. Noto Sans Arabic is wider than the browser fallback font, so words overlapped before this.
+- **Checked in the running app and real PDF (built server at port 3100):**
+  - Text copied by `pypdf`: `مرحبا بالعالم هذا نص عربي مع PDF.` (right words, letters and spaces).
+  - Text from `pdfium`: `.PDF مرحبا بالعالم هذا نص عربي مع`. Search for `مرحبا`, `بالعالم`, `هذا`, `نص`, `عربي`, `مع`, `نص عربي` and `PDF` all found a match.
+  - `pdfminer` sorts text by page position, so it still gives visual order for right-to-left lines (the same as Chrome-made PDFs).
+  - Rendered page image checked: Arabic line is joined, not overlapping, and sits on one line with `PDF.`.
+  - `npm run lint`, `npm test` (30 files, 176 tests) and `npm run build` pass.
+
+## 8. Chinese, Cyrillic, Hindi and emoji (follow-up)
+
+- **Tested before the fix:** the preview showed Chinese, Cyrillic, Hindi and emoji through system fonts. The PDF export dropped Chinese, Hindi and most emoji because no embedded font had those glyphs. It did not warn the user.
+- **Fix:**
+  - Added `Noto Sans SC` (Chinese), `Noto Sans Devanagari` (Hindi) and `Noto Emoji` (monochrome emoji) to the server font allow list and to the PDF fallback fonts.
+  - Added the same families to the preview font stacks and `/api/fonts.css`, so the preview has web fallback fonts before the system fallback.
+  - Loaded `regenerator-runtime` before `@pdf-lib/fontkit`. Devanagari shaping in fontkit needs it.
+  - Emoji font uses ligature features, so flags and joined family emoji stay one glyph. Joiners and variation selectors stay with the emoji font.
+  - Registered shaped glyphs for all scripts, so Hindi conjunct glyphs keep their Unicode map entries.
+  - Wrapped Hindi segments with PDF `ActualText`, so viewers copy and search the typed spelling, not the visual glyph order.
+  - Map CJK radicals/compatibility code points to normal Chinese characters, so copy and search use the normal hanzi (for example `文`, not the radical `⽂`).
+  - Dropped characters and unsupported watermark characters are collected. `downloadDirectPdf` returns `warnings`; the PDF Ready dialog shows an amber box: "Some text is missing from this PDF" with the missing characters and code points. Book export joins the warnings of all chapters.
+- **Checked in the running app and a real PDF (built server at port 3100):**
+  - Preview: Chinese, Cyrillic, Hindi and emoji (in colour) show in the page; the unsupported character shows as a missing-glyph box. `Noto Sans SC`, `Noto Sans Devanagari` and `Noto Emoji` web fonts load.
+  - Export: one page, about 9.1 MB. The page embeds `NotoSansSC-Regular`, `NotoSansDevanagari-Regular` and `NotoEmoji-Regular`. The rendered page image shows all four scripts, monochrome emoji, a joined family emoji and a flag.
+  - `pdfium`: Chinese, Cyrillic, Hindi and emoji extract correctly; search finds `你好世界`, `中文测试`, `Привет`, `Кириллица`, `नमस्ते`, `हिंदी`, `दुनिया`, `😀`, `🚀`, `❤`, the family emoji and the flag. Hindi `ActualText` gives logical order.
+  - `pypdf`: Chinese and Cyrillic copy/search match the typed text. It ignores `ActualText`, so Hindi comes out in visual glyph order (same limit as many PDF libraries).
+  - Warning check: the test line with `𐐷` (U+10437, no font has it) was left out of the PDF and the PDF Ready dialog listed `𐐷 (U+10437)`. The four tested scripts were not in the warning list.
+  - Not handled: emoji are black outline (no colour) in the vector PDF; the variation selector U+FE0F is not stored, so `❤️` copies as `❤`. The large Noto Sans SC file makes PDFs with Chinese about 9 MB bigger.
+  - `npm run lint`, `npm test` (30 files, 176 tests) and `npm run build` pass.
+
+## 9. PDF file size (follow-up)
+
+- **Cause found:** a one-page PDF was about 2 MB because every embedded TrueType font was stored in full (`subset: false`). The embedded fonts are Inter, Newsreader, EB Garamond, Fira Code and Cinzel, and each full file is 100 KB to 400 KB. Fallback fonts for Arabic, Hindi, Chinese and emoji are also embedded in full when they are used.
+- **Fix:**
+  - Latin fonts (Inter, Newsreader, EB Garamond, Fira Code, Cinzel and the other theme fonts) are now embedded with `subset: true`. Only the glyphs used on the page are stored. A 6-page sample chapter dropped from about 1.2 MB to about 69 KB.
+  - Complex-script fallback fonts (Noto Sans Arabic, Devanagari, SC, Emoji, Math, Symbols) stay embedded in full with `subset: false`, because their copy and search overrides need the full glyph set. They are only loaded when the page actually uses that script, so an English page does not pay for them.
+  - The copy and search overrides are applied only to the full-embedded complex fonts. Latin fonts use pdf-lib's default ToUnicode map, which is correct for subset fonts.
+- **Checked in the running app and a real PDF (built server at port 3000):**
+  - 6-page sample chapter: about 69 KB, down from about 1.2 MB.
+  - `pdftotext` on the new file gives readable English text in the right order.
+  - Complex-script behaviour from the earlier sections is unchanged, because those fonts are still embedded in full with their overrides.
+  - `npm run lint`, `npm test` (30 files, 176 tests) and `npm run build` pass.

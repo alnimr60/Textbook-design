@@ -104,6 +104,8 @@ export interface TextbookRendererProps {
   editing?: RendererEditingHooks;
   /** Reports how many pages the renderer currently paginates into (preview and staging alike). */
   onPageCountChange?: (count: number) => void;
+  /** Preview only: mount just these 1-based page numbers; spacers keep scroll height intact. */
+  visibleRange?: { start: number; end: number } | null;
   /** Preview: add a blank page before this chapter (book start on a right-hand page). */
   blankRectoPage?: boolean;
 }
@@ -155,29 +157,45 @@ const BlockContextMenu: React.FC<{
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    const onPointerDown = (event: MouseEvent) => {
+    const onPointerDown = (event: Event) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') onClose();
     };
+    const onPinch = () => onClose();
+    window.addEventListener('pixelhint:pinch-cancel', onPinch);
     document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('touchstart', onPointerDown, { passive: true });
     document.addEventListener('keydown', onKeyDown);
     window.addEventListener('scroll', onClose, true);
     window.addEventListener('resize', onClose);
     return () => {
+      window.removeEventListener('pixelhint:pinch-cancel', onPinch);
       document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('touchstart', onPointerDown);
       document.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('scroll', onClose, true);
       window.removeEventListener('resize', onClose);
     };
   }, [onClose]);
 
-  const menuWidth = 184;
-  const menuHeight = 172 + (quickSets.length > 0 ? 30 + quickSets.length * 32 : 0);
+  const isSmallScreen = window.innerWidth < 640;
+  const menuWidth = isSmallScreen ? 248 : 220;
+  const submenuWidth = isSmallScreen ? 248 : 232;
+  const submenuMaxHeight = Math.min(360, window.innerHeight - 16);
+  const menuHeight = 220 + (quickSets.length > 0 ? 34 + quickSets.length * 44 : 0);
   const left = Math.max(8, Math.min(x, window.innerWidth - menuWidth - 8));
   const top = Math.max(8, Math.min(y, window.innerHeight - menuHeight - 8));
-  const openSubmenuLeft = left + menuWidth + 220 > window.innerWidth;
+  const submenuTop = Math.max(8, Math.min(top, window.innerHeight - submenuMaxHeight - 8));
+  const preferredSubmenuRight = left + menuWidth + 4;
+  const preferredSubmenuLeft = left - submenuWidth - 4;
+  const submenuLeft =
+    preferredSubmenuRight + submenuWidth <= window.innerWidth - 8
+      ? preferredSubmenuRight
+      : preferredSubmenuLeft >= 8
+      ? preferredSubmenuLeft
+      : Math.max(8, Math.min(left, window.innerWidth - submenuWidth - 8));
 
   const boxes = boxMenu.length > 0 ? boxMenu : FALLBACK_BOX_MENU;
   const options: Array<{ id: BlockTypeChoice; label: string; group: 'Text' | 'Boxes' | 'Custom boxes' }> = [
@@ -195,7 +213,7 @@ const BlockContextMenu: React.FC<{
       ? 'paragraph'
       : block.type;
 
-  const itemClass = 'w-full text-left px-3 py-1.5 flex items-center gap-2 hover:bg-neutral-100 cursor-pointer text-xs text-neutral-800';
+  const itemClass = 'w-full text-left px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-0 flex items-center gap-2.5 hover:bg-neutral-100 active:bg-neutral-100 cursor-pointer text-[13px] sm:text-xs text-neutral-800 touch-manipulation';
 
   return (
     <div
@@ -203,7 +221,7 @@ const BlockContextMenu: React.FC<{
       data-block-context-menu
       role="menu"
       aria-label="Block menu"
-      className="fixed z-[80] w-[184px] rounded-lg border border-neutral-200 bg-white shadow-xl py-1 text-xs text-neutral-800 no-print"
+      className="fixed z-[80] w-[248px] sm:w-[220px] max-h-[calc(100dvh-16px)] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-xl py-1.5 text-[13px] sm:text-xs text-neutral-800 no-print touch-manipulation"
       style={{ left, top }}
       onContextMenu={(e) => e.preventDefault()}
       onClick={(e) => e.stopPropagation()}
@@ -253,13 +271,13 @@ const BlockContextMenu: React.FC<{
           aria-haspopup="menu"
           aria-expanded={submenuOpen}
           className={`${itemClass} justify-between`}
-          onClick={() => setSubmenuOpen(true)}
+          onClick={() => setSubmenuOpen((v) => !v)}
         >
-          <span className="flex items-center gap-2">
+          <span className="flex items-center gap-2.5">
             <SlidersHorizontalIcon />
             <span>Change type</span>
           </span>
-          <ChevronRight className="w-3 h-3 text-neutral-400 shrink-0" />
+          <ChevronRight className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-neutral-400 shrink-0" />
         </button>
 
         {submenuOpen && (
@@ -267,14 +285,15 @@ const BlockContextMenu: React.FC<{
             role="menu"
             aria-label="Change type"
             data-type-submenu
-            className={`absolute top-0 ${openSubmenuLeft ? 'right-full mr-0.5' : 'left-full ml-0.5'} w-[216px] max-h-[300px] overflow-y-auto rounded-lg border border-neutral-200 bg-white shadow-xl py-1 z-[81]`}
+            className="fixed w-[248px] sm:w-[232px] max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-xl py-1 z-[81] touch-manipulation"
+            style={{ left: submenuLeft, top: submenuTop }}
           >
             {(['Text', 'Boxes', 'Custom boxes'] as const).map((group) => {
               const groupItems = options.filter((opt) => opt.group === group);
               if (groupItems.length === 0) return null;
               return (
                 <div key={group}>
-                  <div className="px-3 pt-1.5 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                  <div className="px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
                     {group}
                   </div>
                   {groupItems.map((opt) => {
@@ -286,13 +305,13 @@ const BlockContextMenu: React.FC<{
                         role="menuitemradio"
                         aria-checked={active}
                         data-type-choice={opt.id}
-                        className={`w-full text-left px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-neutral-100 cursor-pointer text-xs ${
+                        className={`w-full text-left px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-0 flex items-center justify-between gap-2 hover:bg-neutral-100 active:bg-neutral-100 cursor-pointer text-[13px] sm:text-xs touch-manipulation ${
                           active ? 'font-bold text-neutral-950 bg-sky-50' : 'font-medium text-neutral-700'
                         }`}
                         onClick={() => onChangeType(opt.id)}
                       >
                         <span className="truncate">{opt.label}</span>
-                        {active && <Check className="w-3.5 h-3.5 text-sky-700 shrink-0" />}
+                        {active && <Check className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-sky-700 shrink-0" />}
                       </button>
                     );
                   })}
@@ -354,7 +373,7 @@ const BlockContextMenu: React.FC<{
 /** Small sliders glyph for the menu row (reuses the shared lucide icon set). */
 function SlidersHorizontalIcon() {
   return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5 text-neutral-500 shrink-0" aria-hidden="true">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-4 h-4 sm:w-3.5 sm:h-3.5 text-neutral-500 shrink-0" aria-hidden="true">
       <line x1="4" x2="4" y1="21" y2="14" />
       <line x1="4" x2="4" y1="10" y2="3" />
       <line x1="12" x2="12" y1="21" y2="12" />
@@ -405,6 +424,14 @@ const EditableBlockShell: React.FC<{
     longPressStart.current = null;
   };
   useEffect(() => clearLongPress, []);
+  useEffect(() => {
+    const onPinch = () => {
+      clearLongPress();
+      suppressClickRef.current = true;
+    };
+    window.addEventListener('pixelhint:pinch-cancel', onPinch);
+    return () => window.removeEventListener('pixelhint:pinch-cancel', onPinch);
+  }, []);
 
   if (isEditing && !isFirstPiece) return null;
 
@@ -711,6 +738,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   boxMenu,
   editing,
   onPageCountChange,
+  visibleRange = null,
   blankRectoPage = false
 }) => {
   const docStyle = useMemo(() => resolveDocumentStyle(config), [config]);
@@ -933,6 +961,20 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   }, [bodyBlocks, config, metadata.chapterSubtitle, isTopEpigraph, activeMetrics, blankRectoPage]);
 
   const totalPages = pages.length;
+  // Long chapters render only the pages near the viewport; empty spacers keep
+  // scrolling, page numbers and pagination identical to the full document.
+  const virtualizing = Boolean(visibleRange && totalPages > 1);
+  const rangeStart = virtualizing && visibleRange ? Math.max(1, visibleRange.start) : 1;
+  const rangeEnd = virtualizing && visibleRange ? Math.min(totalPages, visibleRange.end) : totalPages;
+  const renderedPages = virtualizing
+    ? pages.filter((p) => p.pageNumber >= rangeStart && p.pageNumber <= rangeEnd)
+    : pages;
+  // Screen layout uses gap-8 (32px) between page sheets; print:gap-0 removes it.
+  const pagePitch = dimensions.height + 32;
+  const topSpacerPx =
+    virtualizing && rangeStart > 1 ? Math.max(0, (rangeStart - 1) * pagePitch - 32) : 0;
+  const bottomSpacerPx =
+    virtualizing && rangeEnd < totalPages ? Math.max(0, (totalPages - rangeEnd) * pagePitch - 32) : 0;
   // A blank page before the chapter does not count in "Page X of Y".
   const lastContentPage = pages.filter((p) => !p.isBlank).slice(-1)[0];
   const totalDisplayPages = lastContentPage?.pageNumber || totalPages;
@@ -1191,7 +1233,11 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const pagePadding = `${margins.top}px ${margins.right}px ${margins.bottom}px ${margins.left}px`;
 
   return (
-    <div className="flex flex-col items-center gap-8 w-full print:gap-0 print:m-0 print:p-0 print:block">
+    <div
+      className="flex flex-col items-center gap-8 w-full print:gap-0 print:m-0 print:p-0 print:block"
+      data-total-pages={totalPages}
+      data-rendered-pages={renderedPages.map((p) => p.pageNumber).join(',')}
+    >
       {/* Off-screen DOM Measurement Mirror for Exact Line & Block Heights (Never Printed or PDF-Exported) */}
       <div
         ref={measureRef}

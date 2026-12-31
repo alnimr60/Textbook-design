@@ -59,7 +59,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
               type="button"
               onClick={() => onJump(entry)}
               title={entry.label}
-              className={`w-full text-left rounded-lg py-1.5 pr-2.5 text-xs leading-snug transition-colors cursor-pointer block truncate ${
+              className={`w-full text-left rounded-lg py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-0 pr-3 text-[13px] sm:text-xs leading-snug transition-colors cursor-pointer block truncate touch-manipulation ${
                 active
                   ? 'bg-neutral-100 text-neutral-950 font-bold'
                   : entry.level === 0

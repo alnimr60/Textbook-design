@@ -41,6 +41,15 @@ export function altTextFromFileName(name: string): string {
     .trim();
 }
 
+/** Camera files have generic names ("IMG_4821.JPG"); give them a plain alt text. */
+export function imageAltFromFileName(name: string): string {
+  const base = (name || '').trim();
+  if (/^(img|dsc|dscn|pxl|photo|image|screenshot|camera)[\s_-]*\d+/i.test(base)) {
+    return 'Photo';
+  }
+  return altTextFromFileName(base) || 'Image';
+}
+
 function readAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

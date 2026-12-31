@@ -27,6 +27,7 @@ import {
   setTextMatrix,
   showText
 } from 'pdf-lib';
+import 'regenerator-runtime/runtime';
 import fontkit from '@pdf-lib/fontkit';
 import { jsPDF } from 'jspdf';
 import { toPng, toJpeg } from 'html-to-image';
@@ -45,6 +46,8 @@ export interface PdfExportResult {
   blobUrl: string;
   filename: string;
   totalPages: number;
+  /** Clear messages for text that could not be drawn in the PDF file. */
+  warnings?: string[];
 }
 
 export const FORMAT_DIMENSIONS_MM: Record<string, { width: number; height: number }> = {
@@ -78,6 +81,260 @@ interface LoadedFontEntry {
   font: PDFFont;
   fontKey: PDFName | null;
   supportedCodePoints: Set<number>;
+  extraGlyphCodePoints: Map<number, number[]>;
+  extraGlyphWidths: Map<number, number>;
+  features: Record<string, boolean>;
+  subset: boolean;
+}
+
+interface FontkitGlyphLike {
+  id: number;
+  codePoints?: number[];
+  advanceWidth: number;
+}
+
+interface CustomFontEmbedderLike {
+  font?: {
+    layout(text: string, features?: Record<string, boolean>): { glyphs: FontkitGlyphLike[] };
+    unitsPerEm?: number;
+    getGlyph?(id: number): { advanceWidth: number } | null | undefined;
+    glyphForCodePoint?(codePoint: number): { id: number; advanceWidth: number } | null | undefined;
+  };
+  glyphCache?: { access(): FontkitGlyphLike[] };
+  scale: number;
+  embedUnicodeCmap?: (context: PdfContextLike) => PDFRef;
+  computeWidths?: () => unknown[];
+}
+
+interface PdfContextLike {
+  flateStream(contents: string): unknown;
+  register(obj: unknown): PDFRef;
+}
+
+// Keep Arabic letter joining (init/medi/fina/isol/rlig) but stop the font from splitting
+// letters into extra dot marks with no Unicode value. Every glyph then has a real Unicode
+// entry, so copied and searched text keeps the right letters.
+const PDF_FONT_FEATURES: Record<string, boolean> = {
+  liga: false,
+  clig: false,
+  dlig: false,
+  hlig: false,
+  calt: false,
+  ccmp: false
+};
+
+// Emoji joiners (family and flag sequences) need the ligature features that Arabic must not use.
+const EMOJI_FONT_FEATURES: Record<string, boolean> = {
+  liga: true,
+  clig: true,
+  dlig: true,
+  hlig: true,
+  calt: true,
+  ccmp: true
+};
+
+function getFontFeaturesForFamily(family: string): Record<string, boolean> {
+  return family === 'Noto Emoji' ? EMOJI_FONT_FEATURES : PDF_FONT_FEATURES;
+}
+
+// Large CJK/complex-script fonts keep their full glyph set so the Arabic/Hindi/emoji
+// copy-and-search overrides stay correct. Latin fonts are subsetted to the glyphs
+// actually drawn, which is where most of the file size comes from.
+export function shouldSubsetFontFamily(family: string): boolean {
+  return !/^Noto /i.test(family);
+}
+
+const RTL_TEXT_PATTERN =
+  /[\u0590-\u05FF\u0600-\u06FF\u0700-\u074F\u0750-\u077F\u0780-\u07BF\u07C0-\u07FF\u0800-\u08FF\uFB1D-\uFDFF\uFE70-\uFEFF]/;
+
+export function containsRtlText(text: string): boolean {
+  return RTL_TEXT_PATTERN.test(text);
+}
+
+function getCustomEmbedder(font: PDFFont): CustomFontEmbedderLike | null {
+  const embedder = (font as unknown as { embedder?: CustomFontEmbedderLike }).embedder;
+  if (!embedder || !embedder.glyphCache || typeof embedder.glyphCache.access !== 'function') return null;
+  return embedder;
+}
+
+/**
+ * Turns Arabic presentation forms (joined and isolated shapes) into plain base letters,
+ * and CJK radical/compatibility code points into normal characters. Copy and search
+ * then match the text the user typed.
+ */
+function normalizeCmapCodePoints(codePoints: number[]): number[] {
+  const hasArabicPresentationForm = codePoints.some(
+    (cp) => (cp >= 0xfb50 && cp <= 0xfdff) || (cp >= 0xfe70 && cp <= 0xfeff)
+  );
+  let mapped = codePoints;
+  if (hasArabicPresentationForm) {
+    try {
+      const normalized = String.fromCodePoint(...codePoints).normalize('NFKC');
+      const arabicMapped = Array.from(normalized)
+        .map((ch) => ch.codePointAt(0))
+        .filter((cp): cp is number => cp !== undefined);
+      if (arabicMapped.length > 0) mapped = arabicMapped;
+    } catch {
+      // Keep the original code points when normalization fails.
+    }
+  }
+  return mapped.map((cp) => {
+    const isCjkRadicalOrCompatibility =
+      (cp >= 0x2e80 && cp <= 0x2fdf) ||
+      (cp >= 0xf900 && cp <= 0xfaff) ||
+      (cp >= 0x2f800 && cp <= 0x2fa1f);
+    if (!isCjkRadicalOrCompatibility) return cp;
+    try {
+      const normalizedCp = String.fromCodePoint(cp).normalize('NFKC').codePointAt(0);
+      return normalizedCp !== undefined ? normalizedCp : cp;
+    } catch {
+      return cp;
+    }
+  });
+}
+
+function codePointToCmapHex(codePoint: number): string {
+  if (codePoint <= 0xffff) return codePoint.toString(16).padStart(4, '0');
+  const v = codePoint - 0x10000;
+  return (
+    (0xd800 + (v >> 10)).toString(16).padStart(4, '0') +
+    (0xdc00 + (v & 0x3ff)).toString(16).padStart(4, '0')
+  );
+}
+
+/**
+ * Adds Unicode entries and widths for ligature glyphs that the font's cmap does not list.
+ * pdf-lib builds those tables from the cmap only, so joined Arabic letters can lose their
+ * text mapping and width. The extra maps are filled while each page is drawn and read
+ * later, when pdf-lib embeds the font
+ */
+function installFontGlyphOverrides(entry: LoadedFontEntry): void {
+  const embedder = getCustomEmbedder(entry.font);
+  if (!embedder || typeof embedder.embedUnicodeCmap !== 'function' || typeof embedder.computeWidths !== 'function') {
+    return;
+  }
+  const baseGlyphs = embedder.glyphCache!.access();
+
+  embedder.embedUnicodeCmap = (context: PdfContextLike): PDFRef => {
+    const entries = new Map<number, number[]>();
+    for (const glyph of baseGlyphs) {
+      if (glyph && Array.isArray(glyph.codePoints) && glyph.codePoints.length > 0 && !entries.has(glyph.id)) {
+        entries.set(glyph.id, glyph.codePoints.slice());
+      }
+    }
+    for (const [id, codePoints] of entry.extraGlyphCodePoints) {
+      // Prefer the base Unicode letters seen during shaping over the font's
+      // presentation-form cmap entries, so searches for normal Arabic words match.
+      if (codePoints.length > 0) entries.set(id, codePoints.slice());
+    }
+    const bfChars = Array.from(entries.entries())
+      .sort((a, b) => a[0] - b[0])
+      .map(
+        ([id, codePoints]) =>
+          `<${id.toString(16).padStart(4, '0')}> <${normalizeCmapCodePoints(codePoints)
+            .map(codePointToCmapHex)
+            .join('')}>`
+      );
+    const cmap = `/CIDInit /ProcSet findresource begin
+12 dict begin
+begincmap
+/CIDSystemInfo <<
+  /Registry (Adobe)
+  /Ordering (UCS)
+  /Supplement 0
+>> def
+/CMapName /Adobe-Identity-UCS def
+/CMapType 2 def
+1 begincodespacerange
+<0000><ffff>
+endcodespacerange
+${bfChars.length} beginbfchar
+${bfChars.join('\n')}
+endbfchar
+endcmap
+CMapName currentdict /CMap defineresource pop
+end
+end`;
+    return context.register(context.flateStream(cmap));
+  };
+
+  embedder.computeWidths = () => {
+    const widthsById = new Map<number, number>();
+    for (const glyph of baseGlyphs) {
+      if (glyph) widthsById.set(glyph.id, glyph.advanceWidth * embedder.scale);
+    }
+    for (const [id, advanceWidth] of entry.extraGlyphWidths) {
+      widthsById.set(id, advanceWidth * embedder.scale);
+    }
+    const ids = Array.from(widthsById.keys()).sort((a, b) => a - b);
+    const widths: unknown[] = [];
+    let section: number[] = [];
+    for (let idx = 0; idx < ids.length; idx++) {
+      const id = ids[idx];
+      if (idx === 0) widths.push(id);
+      else if (id - ids[idx - 1] !== 1) {
+        widths.push(section);
+        widths.push(id);
+        section = [];
+      }
+      section.push(widthsById.get(id) as number);
+    }
+    if (section.length > 0) widths.push(section);
+    return widths;
+  };
+}
+
+function registerFontGlyphsForText(entry: LoadedFontEntry, text: string): void {
+  // Only full-embedded (non-subset) fonts carry the Unicode override map.
+  if (entry.subset) return;
+  const embedder = getCustomEmbedder(entry.font);
+  if (!embedder || !embedder.font) return;
+  // Register every code point's base glyph first, so the ToUnicode map stays
+  // complete even when fontkit shaping returns no usable codePoints. This keeps
+  // pdftotext and viewer search working for Arabic, Chinese, emoji and Hindi.
+  if (typeof embedder.font.glyphForCodePoint === 'function') {
+    for (const ch of text) {
+      const codePoint = ch.codePointAt(0);
+      if (codePoint === undefined) continue;
+      try {
+        const glyph = embedder.font.glyphForCodePoint(codePoint);
+        if (glyph && glyph.id != null && !entry.extraGlyphCodePoints.has(glyph.id)) {
+          entry.extraGlyphCodePoints.set(glyph.id, [codePoint]);
+        }
+        if (glyph && !entry.extraGlyphWidths.has(glyph.id)) {
+          entry.extraGlyphWidths.set(glyph.id, glyph.advanceWidth);
+        }
+      } catch {
+        // best-effort
+      }
+    }
+  }
+  try {
+    const layout = embedder.font.layout(text, entry.features);
+    for (const glyph of layout.glyphs) {
+      const codePoints = glyph.codePoints;
+      if (Array.isArray(codePoints) && codePoints.length > 0 && !entry.extraGlyphCodePoints.has(glyph.id)) {
+        entry.extraGlyphCodePoints.set(glyph.id, codePoints.slice());
+      }
+      if (!entry.extraGlyphWidths.has(glyph.id)) {
+        entry.extraGlyphWidths.set(glyph.id, glyph.advanceWidth);
+      }
+    }
+  } catch {
+    // Glyph registration is best-effort; the base font map still applies.
+  }
+}
+
+/**
+ * Encodes a right-to-left run in visual glyph order and adds the word space after it.
+ * A space inside the same string would be placed before the word by the shaper, which
+ * breaks copied text.
+ */
+function encodeRtlRunWithSpace(font: PDFFont, text: string, trailingSpace: boolean): PDFHexString {
+  const stripBrackets = (value: PDFHexString) => value.toString().replace(/^<|>$/g, '');
+  const core = stripBrackets(font.encodeText(text));
+  const space = trailingSpace ? stripBrackets(font.encodeText(' ')) : '';
+  return PDFHexString.of(core + space);
 }
 
 // Persistent session cache of raw TrueType (.ttf) binaries fetched from /api/font-ttf
@@ -180,16 +437,15 @@ class VectorFontManager {
 
     const promise = (async (): Promise<LoadedFontEntry> => {
       const ttfBytes = await fetchTtfBinary(family, variant);
+      const features = getFontFeaturesForFamily(family);
+      // Complex-script fonts stay whole: their copy/search overrides need every glyph.
+      // Latin fonts are subset to the glyphs actually drawn, which is where most of
+      // the file size comes from.
+      const subset = shouldSubsetFontFamily(family);
       let font: PDFFont;
       if (ttfBytes) {
         try {
-          // Keep glyph IDs inside the font's Unicode cmap so every glyph has a valid
-          // ToUnicode entry (GSUB ligatures/alternates in fonts like EB Garamond map to
-          // glyph IDs that are not in the cmap, which broke copy/search in exported PDFs).
-          font = await this.pdfDoc.embedFont(ttfBytes, {
-            subset: false,
-            features: { liga: false, clig: false, dlig: false, hlig: false, calt: false }
-          });
+          font = await this.pdfDoc.embedFont(ttfBytes, { subset, features });
         } catch {
           font = await this.pdfDoc.embedFont(getStandardFallbackForFamily(family, variant));
         }
@@ -207,8 +463,15 @@ class VectorFontManager {
       const entry: LoadedFontEntry = {
         font,
         fontKey: null,
-        supportedCodePoints
+        supportedCodePoints,
+        extraGlyphCodePoints: new Map<number, number[]>(),
+        extraGlyphWidths: new Map<number, number>(),
+        features,
+        subset
       };
+      if (!subset) {
+        installFontGlyphOverrides(entry);
+      }
       this.entries.set(key, entry);
       return entry;
     })();
@@ -222,19 +485,44 @@ class VectorFontManager {
     notoSansBold: LoadedFontEntry;
     notoArabicNormal: LoadedFontEntry;
     notoArabicBold: LoadedFontEntry;
+    notoDevanagariNormal: LoadedFontEntry;
+    notoEmojiNormal: LoadedFontEntry;
+    notoScNormal: LoadedFontEntry;
     notoMath: LoadedFontEntry;
     notoSym2: LoadedFontEntry;
   }> {
-    const [notoSansNormal, notoSansBold, notoArabicNormal, notoArabicBold, notoMath, notoSym2] =
-      await Promise.all([
-        this.getFontEntry('Noto Sans', 'normal'),
-        this.getFontEntry('Noto Sans', 'bold'),
-        this.getFontEntry('Noto Sans Arabic', 'normal'),
-        this.getFontEntry('Noto Sans Arabic', 'bold'),
-        this.getFontEntry('Noto Sans Math', 'normal'),
-        this.getFontEntry('Noto Sans Symbols 2', 'normal')
-      ]);
-    return { notoSansNormal, notoSansBold, notoArabicNormal, notoArabicBold, notoMath, notoSym2 };
+    const [
+      notoSansNormal,
+      notoSansBold,
+      notoArabicNormal,
+      notoArabicBold,
+      notoDevanagariNormal,
+      notoEmojiNormal,
+      notoScNormal,
+      notoMath,
+      notoSym2
+    ] = await Promise.all([
+      this.getFontEntry('Noto Sans', 'normal'),
+      this.getFontEntry('Noto Sans', 'bold'),
+      this.getFontEntry('Noto Sans Arabic', 'normal'),
+      this.getFontEntry('Noto Sans Arabic', 'bold'),
+      this.getFontEntry('Noto Sans Devanagari', 'normal'),
+      this.getFontEntry('Noto Emoji', 'normal'),
+      this.getFontEntry('Noto Sans SC', 'normal'),
+      this.getFontEntry('Noto Sans Math', 'normal'),
+      this.getFontEntry('Noto Sans Symbols 2', 'normal')
+    ]);
+    return {
+      notoSansNormal,
+      notoSansBold,
+      notoArabicNormal,
+      notoArabicBold,
+      notoDevanagariNormal,
+      notoEmojiNormal,
+      notoScNormal,
+      notoMath,
+      notoSym2
+    };
   }
 }
 
@@ -841,18 +1129,21 @@ function extractVectorWordTokens(
 
   const flushLine = (group: VectorWordToken[]) => {
     if (group.length === 0) return;
-    const regularPool = group.filter((g) => !g.isDropCap && !g.isSubOrSuper);
-    const baselinePool = regularPool.length > 0 ? regularPool : group;
+    // Emit one physical line left to right, as PDF viewers expect. In a right-to-left
+    // line the text nodes come in reading order (right to left), so their x drops.
+    const ordered = group.slice().sort((a, b) => a.xPt - b.xPt);
+    const regularPool = ordered.filter((g) => !g.isDropCap && !g.isSubOrSuper);
+    const baselinePool = regularPool.length > 0 ? regularPool : ordered;
     const avgBaselineYPt =
       baselinePool.reduce((sum, t) => sum + t.baselineYPt, 0) / baselinePool.length;
 
-    for (let i = 0; i < group.length; i++) {
-      const t = group[i];
+    for (let i = 0; i < ordered.length; i++) {
+      const t = ordered[i];
       if (!t.isDropCap && !t.isSubOrSuper) {
         t.baselineYPt = avgBaselineYPt;
       }
-      if (i < group.length - 1) {
-        const nextT = group[i + 1];
+      if (i < ordered.length - 1) {
+        const nextT = ordered[i + 1];
         const gapPt = nextT.xPt - (t.xPt + t.widthPt);
         // Never insert an artificial space between a drop-cap first letter and the rest of its word
         t.hasTrailingSpace = !t.isDropCap && gapPt >= 0.4;
@@ -878,7 +1169,10 @@ function extractVectorWordTokens(
       !prev.isSubOrSuper &&
       heightRatio <= 1.55 &&
       Math.abs(tok.baselineYPt - prev.baselineYPt) < Math.max(tok.fontSizePt, prev.fontSizePt) * 0.45 &&
-      tok.xPt >= prev.xPt - 1;
+      (tok.xPt >= prev.xPt - 1 ||
+        (containsRtlText(prev.text) &&
+          prev.xPt - (tok.xPt + tok.widthPt) >= -2 &&
+          prev.xPt - (tok.xPt + tok.widthPt) <= Math.max(prev.fontSizePt, tok.fontSizePt) * 8));
 
     if (!isSamePhysicalLine) {
       flushLine(lineGroup);
@@ -893,20 +1187,71 @@ function extractVectorWordTokens(
   return unified;
 }
 
+function isJoinerOrEmojiModifier(cp: number): boolean {
+  return (
+    cp === 0x200c ||
+    cp === 0x200d ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0x1f3fb && cp <= 0x1f3ff) ||
+    (cp >= 0xe0020 && cp <= 0xe007f)
+  );
+}
+
+function isInvisibleTextCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x200b && cp <= 0x200f) ||
+    (cp >= 0x202a && cp <= 0x202e) ||
+    (cp >= 0x2060 && cp <= 0x206f) ||
+    cp === 0xfeff ||
+    cp === 0x00ad ||
+    cp === 0x034f ||
+    (cp >= 0xfe00 && cp <= 0xfe0f) ||
+    (cp >= 0xe0000 && cp <= 0xe01ef)
+  );
+}
+
+export function formatCodePoint(cp: number): string {
+  return `U+${cp.toString(16).toUpperCase().padStart(4, '0')}`;
+}
+
+const DEVANAGARI_PATTERN = /[\u0900-\u097F]/;
+
+export function containsDevanagari(text: string): boolean {
+  return DEVANAGARI_PATTERN.test(text);
+}
+
+export function buildDroppedTextWarning(droppedChars: Set<string>): string | null {
+  if (droppedChars.size === 0) return null;
+  const chars = Array.from(droppedChars);
+  const shown = chars.slice(0, 12).map((ch) => {
+    const cp = ch.codePointAt(0);
+    return cp !== undefined ? `${ch} (${formatCodePoint(cp)})` : ch;
+  });
+  const more = chars.length > shown.length ? ` and ${chars.length - shown.length} more` : '';
+  return `These characters have no font in the PDF and were left out: ${shown.join(', ')}${more}. The on-screen preview can still show them.`;
+}
+
 /**
  * Splits a string into contiguous runs mapped to whichever embedded font natively owns each code point.
- * Any ultra-rare emoji unsupported by all TrueType fonts is safely omitted from raw glyph output (and can be skipped cleanly).
+ * Characters that no TrueType font can draw are left out, and added to `dropped` so the
+ * export can tell the user which text is missing.
  */
 function splitByFontSupport(
   text: string,
   primary: LoadedFontEntry,
-  fallbacks: LoadedFontEntry[]
+  fallbacks: LoadedFontEntry[],
+  dropped?: Set<string>
 ): Array<{ text: string; entry: LoadedFontEntry }> {
   const result: Array<{ text: string; entry: LoadedFontEntry }> = [];
   let curEntry: LoadedFontEntry | null = null;
   let curStr = '';
 
-  const pickEntryForCodePoint = (cp: number): LoadedFontEntry | null => {
+  const pickEntryForCodePoint = (cp: number, current: LoadedFontEntry | null): LoadedFontEntry | null => {
+    // Keep emoji joiners, variation selectors and skin tone marks with the font that
+    // drew the previous character, so emoji sequences stay in one shaping run.
+    if (current && isJoinerOrEmojiModifier(cp) && current.supportedCodePoints.has(cp)) {
+      return current;
+    }
     if (primary.supportedCodePoints.size === 0 || primary.supportedCodePoints.has(cp)) {
       return primary;
     }
@@ -921,8 +1266,13 @@ function splitByFontSupport(
   for (const ch of text) {
     const cp = ch.codePointAt(0);
     if (cp === undefined) continue;
-    const chosen = pickEntryForCodePoint(cp);
-    if (!chosen) continue;
+    const chosen = pickEntryForCodePoint(cp, curEntry);
+    if (!chosen) {
+      if (dropped && !/\s/.test(ch) && !isInvisibleTextCodePoint(cp)) {
+        dropped.add(ch);
+      }
+      continue;
+    }
 
     if (curEntry === chosen) {
       curStr += ch;
@@ -949,7 +1299,8 @@ async function drawVectorTextLayer(
   sheetRect: DOMRect,
   pageWidthPt: number,
   pageHeightPt: number,
-  colorConv: CssColorConverter
+  colorConv: CssColorConverter,
+  droppedChars: Set<string>
 ): Promise<void> {
   const tokens = extractVectorWordTokens(sheet, sheetRect, pageWidthPt, pageHeightPt, colorConv);
   if (tokens.length === 0) return;
@@ -999,17 +1350,24 @@ async function drawVectorTextLayer(
     const symbolFallbacks = await fontManager.ensureFallbackSymbolFonts();
     fallbackListNormal = [
       symbolFallbacks.notoArabicNormal,
+      symbolFallbacks.notoDevanagariNormal,
+      symbolFallbacks.notoEmojiNormal,
       symbolFallbacks.notoSansNormal,
       symbolFallbacks.notoMath,
-      symbolFallbacks.notoSym2
+      symbolFallbacks.notoSym2,
+      // Chinese is last so its large font only embeds when CJK text is present.
+      symbolFallbacks.notoScNormal
     ];
     fallbackListBold = [
       symbolFallbacks.notoArabicBold,
       symbolFallbacks.notoArabicNormal,
+      symbolFallbacks.notoDevanagariNormal,
+      symbolFallbacks.notoEmojiNormal,
       symbolFallbacks.notoSansBold,
       symbolFallbacks.notoSansNormal,
       symbolFallbacks.notoMath,
-      symbolFallbacks.notoSym2
+      symbolFallbacks.notoSym2,
+      symbolFallbacks.notoScNormal
     ];
   }
 
@@ -1042,6 +1400,8 @@ async function drawVectorTextLayer(
       !tok.isSubOrSuper &&
       !activeRun.tokens[activeRun.tokens.length - 1].isDropCap &&
       !activeRun.tokens[activeRun.tokens.length - 1].isSubOrSuper &&
+      !containsRtlText(tok.text) &&
+      !containsRtlText(activeRun.tokens[activeRun.tokens.length - 1].text) &&
       (() => {
         const last = activeRun.tokens[activeRun.tokens.length - 1];
         const gap = tok.xPt - (last.xPt + last.widthPt);
@@ -1075,6 +1435,7 @@ async function drawVectorTextLayer(
   let lastLineBaselineY = -9999;
   let lastLineVisualEndX = -9999;
   let lastLineHadTrailingSpace = false;
+  let lastRunHadRtl = false;
   let emitted = false;
 
   const setTzIfNeeded = (pct: number) => {
@@ -1092,7 +1453,7 @@ async function drawVectorTextLayer(
 
     const fullRunText = run.tokens.map((t) => (t.hasTrailingSpace ? `${t.text} ` : t.text)).join('');
     const primarySegments = needsSymbolFallbacks
-      ? splitByFontSupport(fullRunText, run.entry, fallbacks)
+      ? splitByFontSupport(fullRunText, run.entry, fallbacks, droppedChars)
       : [{ text: fullRunText, entry: run.entry }];
     const isSinglePrimaryFont =
       primarySegments.length === 1 && primarySegments[0].entry === run.entry;
@@ -1108,6 +1469,8 @@ async function drawVectorTextLayer(
     const sameLineAsPrevRun = Math.abs(run.baselineYPt - lastLineBaselineY) < Math.max(run.fontSizePt * 0.45, 2.0);
     let runStartX = firstTok.xPt;
     if (
+      !containsRtlText(firstTok.text) &&
+      !lastRunHadRtl &&
       sameLineAsPrevRun &&
       lastLineVisualEndX > -9000 &&
       firstTok.xPt >= lastLineVisualEndX - run.fontSizePt * 1.5
@@ -1135,7 +1498,8 @@ async function drawVectorTextLayer(
 
       const rawScale =
         ttfWordsWidthPt > 1 && domWordsWidthPt > 1 ? domWordsWidthPt / ttfWordsWidthPt : 1;
-      const wordScale = Math.min(1.22, Math.max(0.74, rawScale));
+      const minWordScale = containsRtlText(fullRunText) ? 0.5 : 0.74;
+      const wordScale = Math.min(1.22, Math.max(minWordScale, rawScale));
       const tzPct = Math.abs(wordScale - 1) <= 0.015 ? 100 : wordScale * 100;
       const effectiveScale = tzPct / 100;
       const effectiveTc = effectiveScale > 0 ? Number((rawCsPt / effectiveScale).toFixed(3)) : 0;
@@ -1167,10 +1531,18 @@ async function drawVectorTextLayer(
         )
       );
 
+      registerFontGlyphsForText(run.entry, fullRunText);
       try {
         if (run.tokens.length === 1) {
           const singleStr = firstTok.hasTrailingSpace ? `${firstTok.text} ` : firstTok.text;
-          operators.push(showText(run.entry.font.encodeText(singleStr)));
+          if (containsRtlText(firstTok.text)) {
+            registerFontGlyphsForText(run.entry, firstTok.text);
+            operators.push(
+              showText(encodeRtlRunWithSpace(run.entry.font, firstTok.text, firstTok.hasTrailingSpace))
+            );
+          } else {
+            operators.push(showText(run.entry.font.encodeText(singleStr)));
+          }
           const wordOnlyW =
             (run.entry.font.widthOfTextAtSize(firstTok.text, run.fontSizePt) +
               firstTok.text.length * effectiveTc) *
@@ -1242,13 +1614,56 @@ async function drawVectorTextLayer(
       let curLineX = runStartX;
       for (let ti = 0; ti < run.tokens.length; ti++) {
         const tok = run.tokens[ti];
+        if (containsRtlText(tok.text)) {
+          // Right-to-left run: encode the word as one shaped unit, then put the word space
+          // after its glyphs. This keeps the visual look and gives copied text real letters.
+          const rtlSegments = splitByFontSupport(tok.text, run.entry, fallbacks, droppedChars);
+          if (rtlSegments.length === 1) {
+            const rtlEntry = rtlSegments[0].entry;
+            try {
+              registerFontGlyphsForText(rtlEntry, tok.text);
+              const fKey = getPageFontKey(rtlEntry);
+              const sizeStr = run.fontSizePt.toFixed(2);
+              if (fKey.asString() !== lastFontKeyName || sizeStr !== lastFontSizeStr) {
+                operators.push(setFontAndSize(fKey, Number(sizeStr)));
+                lastFontKeyName = fKey.asString();
+                lastFontSizeStr = sizeStr;
+              }
+              const rtlX = ti === 0 ? runStartX : tok.xPt;
+              const ttfWidth = rtlEntry.font.widthOfTextAtSize(tok.text, run.fontSizePt);
+              const rawRtlScale = ttfWidth > 0.1 && tok.widthPt > 0.1 ? tok.widthPt / ttfWidth : 1;
+              // Fallback Arabic fonts are wider than the browser font, so fit each word to its
+              // text box instead of letting neighbouring words touch.
+              const rtlScale = Math.min(1.22, Math.max(0.5, rawRtlScale));
+              const rtlTzPct = Math.abs(rtlScale - 1) <= 0.015 ? 100 : rtlScale * 100;
+              const rtlEffectiveScale = rtlTzPct / 100;
+              setTzIfNeeded(rtlTzPct);
+              operators.push(
+                setTextMatrix(1, 0, 0, 1, Number(rtlX.toFixed(2)), Number(run.baselineYPt.toFixed(2))),
+                showText(encodeRtlRunWithSpace(rtlEntry.font, tok.text, tok.hasTrailingSpace))
+              );
+              let rtlWidth = ttfWidth;
+              if (tok.hasTrailingSpace) {
+                rtlWidth += rtlEntry.font.widthOfTextAtSize(' ', run.fontSizePt);
+              }
+              curLineX = rtlX + rtlWidth * rtlEffectiveScale;
+              emitted = true;
+              continue;
+            } catch {
+              // Use the generic segment path below if this run cannot be encoded.
+            }
+          }
+        }
         const minGap = ti > 0 && run.tokens[ti - 1].hasTrailingSpace ? Math.max(run.fontSizePt * 0.18, 1.2) : 0;
         let segX = ti === 0 ? runStartX : Math.max(tok.xPt, curLineX + minGap);
         const wordStr = tok.hasTrailingSpace ? `${tok.text} ` : tok.text;
-        const segments = splitByFontSupport(wordStr, run.entry, fallbacks);
+        const segments = splitByFontSupport(wordStr, run.entry, fallbacks, droppedChars);
 
         for (const seg of segments) {
           try {
+            // Register shaped glyphs for scripts with conjuncts (Hindi, etc.) and emoji
+            // sequences, so copy and search keep the right letters.
+            registerFontGlyphsForText(seg.entry, seg.text);
             const fKey = getPageFontKey(seg.entry);
             const sizeStr = run.fontSizePt.toFixed(2);
             if (fKey.asString() !== lastFontKeyName || sizeStr !== lastFontSizeStr) {
@@ -1256,10 +1671,25 @@ async function drawVectorTextLayer(
               lastFontKeyName = fKey.asString();
               lastFontSizeStr = sizeStr;
             }
+            // Devanagari draws some marks before their consonant. The glyphs stay in
+            // visual order, and ActualText gives viewers the typed logical spelling for
+            // copy and search.
+            if (containsDevanagari(seg.text)) {
+              operators.push(
+                PDFOperator.of(PDFOperatorNames.BeginMarkedContentSequence, [
+                  PDFName.of('Span'),
+                  // pdf-lib accepts a PDFDict here at run time; its type list leaves it out.
+                  pdfDoc.context.obj({ ActualText: PDFHexString.fromText(seg.text) }) as unknown as PDFName
+                ])
+              );
+            }
             operators.push(
               setTextMatrix(1, 0, 0, 1, Number(segX.toFixed(2)), Number(run.baselineYPt.toFixed(2))),
               showText(seg.entry.font.encodeText(seg.text))
             );
+            if (containsDevanagari(seg.text)) {
+              operators.push(PDFOperator.of(PDFOperatorNames.EndMarkedContent));
+            }
             segX += seg.entry.font.widthOfTextAtSize(seg.text, run.fontSizePt) + seg.text.length * csPt;
             emitted = true;
           } catch {
@@ -1272,6 +1702,7 @@ async function drawVectorTextLayer(
       lastLineBaselineY = run.baselineYPt;
       lastLineHadTrailingSpace = lastTokInRun.hasTrailingSpace;
     }
+    lastRunHadRtl = run.tokens.some((t) => containsRtlText(t.text));
   }
 
   if (emitted) {
@@ -1644,13 +2075,22 @@ async function drawWatermarkLayer(
   sheetRect: DOMRect,
   pageWidthPt: number,
   pageHeightPt: number,
-  colorConv: CssColorConverter
+  colorConv: CssColorConverter,
+  droppedChars: Set<string>
 ): Promise<void> {
   const layer = sheet.querySelector<HTMLElement>('[data-watermark="true"]');
   if (!layer) return;
 
   const rawText = layer.getAttribute('data-watermark-text') || '';
   // Standard fonts only support WinAnsi; strip code points outside it.
+  if (droppedChars) {
+    for (const ch of rawText) {
+      const cp = ch.codePointAt(0);
+      if (cp === undefined) continue;
+      const inWinAnsi = (cp >= 0x20 && cp <= 0x7e) || (cp >= 0xa0 && cp <= 0xff) || /\s/.test(ch);
+      if (!inWinAnsi && !isInvisibleTextCodePoint(cp)) droppedChars.add(ch);
+    }
+  }
   const text = rawText.replace(/[^\u0020-\u007E\u00A0-\u00FF]/g, '').trim();
   if (!text) return;
 
@@ -2315,6 +2755,15 @@ function drawLatexSources(
   }
 }
 
+export type PdfExportQuality = 'searchable' | 'small';
+export type PdfExportImageFormat = 'png' | 'jpeg';
+
+export interface PdfExportMetadata {
+  author?: string;
+  subject?: string;
+  keywords?: string;
+}
+
 export interface PdfExportOptions {
   /** Set to false to build the PDF without starting a browser download. */
   download?: boolean;
@@ -2322,6 +2771,39 @@ export interface PdfExportOptions {
   containerId?: string;
   /** Print-house sizes: bleed area and crop marks. */
   printHouse?: PrintHouseOptions;
+  /** 'searchable' keeps vector text; 'small' renders pages as compressed images. */
+  quality?: PdfExportQuality;
+  /** 1-based page selection such as "1-3,5". Empty means all pages. */
+  pageRange?: string;
+  /** Add chapter and heading bookmarks. Default true. */
+  bookmarks?: boolean;
+  /** User password for the PDF. Given, the file is rasterized and encrypted. */
+  password?: string;
+  /** Optional text stamped across each page. */
+  watermarkText?: string;
+  /** Extra PDF document metadata. */
+  metadata?: PdfExportMetadata;
+}
+
+/**
+ * Parses a 1-based page selection like "1-3,5" into 0-based page indices.
+ * Returns null when the input is empty or selects every page.
+ */
+export function parsePageRange(input: string | undefined, totalPages: number): Set<number> | null {
+  const text = (input || '').trim();
+  if (!text || totalPages <= 0) return null;
+  const selected = new Set<number>();
+  for (const part of text.split(',')) {
+    const token = part.trim();
+    if (!token) continue;
+    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token);
+    if (!match) continue;
+    const start = Math.max(1, parseInt(match[1], 10));
+    const end = Math.min(totalPages, parseInt(match[2] ?? match[1], 10));
+    for (let page = start; page <= end; page += 1) selected.add(page - 1);
+  }
+  if (selected.size === 0 || selected.size === totalPages) return null;
+  return selected;
 }
 
 export async function downloadDirectPdf(
@@ -2341,12 +2823,16 @@ export async function downloadDirectPdf(
     document.getElementById('textbook-print-container') ||
     document.body;
 
-  const sheets = Array.from(container.querySelectorAll<HTMLElement>('.textbook-page-sheet'));
+  const allSheets = Array.from(container.querySelectorAll<HTMLElement>('.textbook-page-sheet'));
 
-  if (sheets.length === 0) {
+  if (allSheets.length === 0) {
     throw new Error('No textbook pages found to export. Please ensure chapter content is loaded.');
   }
 
+  const pageSelection = parsePageRange(options?.pageRange, allSheets.length);
+  const sheets = pageSelection
+    ? allSheets.filter((_, index) => pageSelection.has(index))
+    : allSheets;
   const totalPages = sheets.length;
   const printBleedMm = options?.printHouse
     ? Math.max(0, Math.min(10, options.printHouse.bleedMm ?? 3))
@@ -2379,7 +2865,88 @@ export async function downloadDirectPdf(
 
   await new Promise((resolve) => setTimeout(resolve, 60));
 
+  const buildRasterPdf = async (): Promise<PdfExportResult> => {
+    try {
+      const password = options?.password;
+      const pdf = new jsPDF({
+        orientation: dims.width > dims.height ? 'landscape' : 'portrait',
+        unit: 'mm',
+        format: [dims.width, dims.height],
+        compress: true,
+        encryption: password
+          ? { userPassword: password, ownerPassword: password, userPermissions: ['print'] }
+          : undefined
+      });
+      pdf.setProperties({
+        title: normalizeMetadataAscii(title) || 'Textbook Chapter',
+        author: normalizeMetadataAscii(options?.metadata?.author?.trim() || 'Textbook Chapter Designer'),
+        subject: normalizeMetadataAscii(options?.metadata?.subject?.trim() || 'Textbook Chapter'),
+        keywords: (options?.metadata?.keywords || '').trim()
+      });
+
+      for (let i = 0; i < totalPages; i++) {
+        const sheet = sheets[i];
+        onProgress?.({
+          currentPage: i + 1,
+          totalPages,
+          status: 'rendering',
+          message: `Rendering page ${i + 1} of ${totalPages}...`
+        });
+
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        const imgData = await renderSheetToDataUrlFallback(sheet);
+        const format = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
+
+        if (i > 0) pdf.addPage([dims.width, dims.height], 'portrait');
+        pdf.addImage(imgData, format, 0, 0, dims.width, dims.height, undefined, 'SLOW');
+        const watermark = options?.watermarkText?.trim();
+        if (watermark) {
+          pdf.setTextColor(120, 120, 120);
+          pdf.setFontSize(Math.min(dims.width, dims.height) * 0.45);
+          pdf.text(watermark.slice(0, 60), dims.width / 2, dims.height / 2, {
+            align: 'center',
+            angle: 35
+          });
+        }
+      }
+
+      onProgress?.({
+        currentPage: totalPages,
+        totalPages,
+        status: 'saving',
+        message: 'Packaging PDF...'
+      });
+
+      const filename = sanitizeFilename(title);
+      const blob = pdf.output('blob');
+      const blobUrl = URL.createObjectURL(blob);
+      if (options?.download !== false) pdf.save(filename);
+
+      onProgress?.({
+        currentPage: totalPages,
+        totalPages,
+        status: 'done',
+        message: 'PDF downloaded!'
+      });
+
+      // The raster path keeps text as page images, so no text is dropped.
+      return { blob, blobUrl, filename, totalPages, warnings: [] };
+    } catch (rasterErr: any) {
+      onProgress?.({
+        currentPage: 0,
+        totalPages,
+        status: 'error',
+        errorMessage: rasterErr?.message || 'Failed to generate PDF'
+      });
+      throw rasterErr;
+    }
+  };
+
   try {
+    if (options?.quality === 'small' || options?.password) {
+      return await buildRasterPdf();
+    }
+
     const widthPt = (dims.width * 72) / 25.4;
     const heightPt = (dims.height * 72) / 25.4;
 
@@ -2388,6 +2955,7 @@ export async function downloadDirectPdf(
 
     const fontManager = new VectorFontManager(pdfDoc);
     const colorConv = new CssColorConverter();
+    const droppedChars = new Set<string>();
     let latexFont: PDFFont | null = null;
     try {
       latexFont = await pdfDoc.embedFont(StandardFonts.Helvetica);
@@ -2396,8 +2964,12 @@ export async function downloadDirectPdf(
     }
 
     pdfDoc.setTitle(normalizeMetadataAscii(title) || 'Textbook Chapter');
-    pdfDoc.setAuthor('Textbook Chapter Designer');
-    pdfDoc.setSubject('Publication-Grade Vector Textbook Chapter');
+    pdfDoc.setAuthor(normalizeMetadataAscii(options?.metadata?.author?.trim() || 'Textbook Chapter Designer'));
+    pdfDoc.setSubject(
+      normalizeMetadataAscii(options?.metadata?.subject?.trim() || 'Publication-Grade Vector Textbook Chapter')
+    );
+    const keywords = options?.metadata?.keywords?.trim();
+    if (keywords) pdfDoc.setKeywords(keywords.split(',').map((word) => word.trim()).filter(Boolean));
     pdfDoc.setCreator('Textbook Vector PDF Engine');
     pdfDoc.setProducer('pdf-lib + fontkit');
     pdfDoc.setCreationDate(new Date());
@@ -2449,7 +3021,7 @@ export async function downloadDirectPdf(
 
       // Layer 1.5: Text watermark drawn as an explicit PDF layer behind page content
       await drawVectorTextOrSvgSafe(() =>
-        drawWatermarkLayer(pdfDoc, page, sheet, sheetRect, widthPt, heightPt, colorConv)
+        drawWatermarkLayer(pdfDoc, page, sheet, sheetRect, widthPt, heightPt, colorConv, droppedChars)
       );
 
       // Layer 2: Crisp inline SVGs (callouts, quote marks, diagrams)
@@ -2468,7 +3040,17 @@ export async function downloadDirectPdf(
       );
 
       // Layer 3: Visible pure vector TrueType typography anchored exactly to DOM word coordinates
-      await drawVectorTextLayer(pdfDoc, page, fontManager, sheet, sheetRect, widthPt, heightPt, colorConv);
+      await drawVectorTextLayer(
+        pdfDoc,
+        page,
+        fontManager,
+        sheet,
+        sheetRect,
+        widthPt,
+        heightPt,
+        colorConv,
+        droppedChars
+      );
 
       // Layer 3.5: Invisible LaTeX source text, selectable and searchable
       if (latexFont) {
@@ -2510,7 +3092,13 @@ export async function downloadDirectPdf(
     } catch {
       // In-document links are optional; the PDF still exports without them.
     }
-    addPdfOutlines(pdfDoc, outlineEntries);
+    if (options?.bookmarks !== false) {
+      try {
+        addPdfOutlines(pdfDoc, outlineEntries);
+      } catch {
+        // Bookmarks are optional; the PDF still exports without them.
+      }
+    }
 
     try {
       addPdfStructureTags(pdfDoc, tagPages, { language: 'en-US' });
@@ -2518,8 +3106,28 @@ export async function downloadDirectPdf(
       console.warn('Could not add PDF structure tags:', err);
     }
 
-    if (
-      options?.printHouse &&
+    if (options?.watermarkText?.trim()) {
+      try {
+        const wmFont = await pdfDoc.embedFont(StandardFonts.HelveticaBold);
+        const wmText = options.watermarkText.trim().slice(0, 60);
+        const size = Math.min(widthPt, heightPt) * 0.12;
+        for (const page of pdfDoc.getPages()) {
+          page.drawText(wmText, {
+            x: widthPt * 0.12,
+            y: heightPt * 0.45,
+            size,
+            font: wmFont,
+            color: rgb(0.45, 0.45, 0.45),
+            opacity: 0.18,
+            rotate: degrees(-35)
+          });
+        }
+      } catch {
+        // Watermark is optional; the PDF still exports without it.
+      }
+    }
+
+    if (options?.printHouse &&
       (options.printHouse.cropMarks || (options.printHouse.bleedMm ?? 0) > 0)
     ) {
       try {
@@ -2528,6 +3136,10 @@ export async function downloadDirectPdf(
         // Print marks are optional; the PDF still exports without them.
       }
     }
+
+    const warnings: string[] = [];
+    const droppedWarning = buildDroppedTextWarning(droppedChars);
+    if (droppedWarning) warnings.push(droppedWarning);
 
     onProgress?.({
       currentPage: totalPages,
@@ -2570,66 +3182,12 @@ export async function downloadDirectPdf(
       blob,
       blobUrl,
       filename,
-      totalPages
+      totalPages,
+      warnings
     };
   } catch (vectorErr) {
     console.warn('Vector PDF compiler encountered unexpected issue, engaging raster fallback...', vectorErr);
-    try {
-      const pdf = new jsPDF({
-        orientation: dims.width > dims.height ? 'landscape' : 'portrait',
-        unit: 'mm',
-        format: [dims.width, dims.height],
-        compress: true
-      });
-
-      for (let i = 0; i < totalPages; i++) {
-        const sheet = sheets[i];
-        onProgress?.({
-          currentPage: i + 1,
-          totalPages,
-          status: 'rendering',
-          message: `Rendering page ${i + 1} of ${totalPages}...`
-        });
-
-        await new Promise((resolve) => setTimeout(resolve, 20));
-        const imgData = await renderSheetToDataUrlFallback(sheet);
-        const format = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
-
-        if (i > 0) {
-          pdf.addPage([dims.width, dims.height], 'portrait');
-        }
-        pdf.addImage(imgData, format, 0, 0, dims.width, dims.height, undefined, 'SLOW');
-      }
-
-      onProgress?.({
-        currentPage: totalPages,
-        totalPages,
-        status: 'saving',
-        message: 'Packaging PDF...'
-      });
-
-      const filename = sanitizeFilename(title);
-      const blob = pdf.output('blob');
-      const blobUrl = URL.createObjectURL(blob);
-      if (options?.download !== false) pdf.save(filename);
-
-      onProgress?.({
-        currentPage: totalPages,
-        totalPages,
-        status: 'done',
-        message: 'PDF downloaded!'
-      });
-
-      return { blob, blobUrl, filename, totalPages };
-    } catch (fallbackErr: any) {
-      onProgress?.({
-        currentPage: 0,
-        totalPages,
-        status: 'error',
-        errorMessage: fallbackErr?.message || 'Failed to generate PDF'
-      });
-      throw fallbackErr;
-    }
+    return await buildRasterPdf();
   } finally {
     if (printContainer) {
       printContainer.style.transition = prevTransition;
@@ -2637,6 +3195,106 @@ export async function downloadDirectPdf(
     }
     restoreHidden();
   }
+}
+
+/**
+ * Exports each selected page as a separate image file (PNG or JPEG).
+ * It is a raster export, so text is not searchable in the resulting files.
+ */
+export async function downloadDirectImages(
+  chapterTitle: string | undefined,
+  imageFormat: PdfExportImageFormat,
+  onProgress?: (progress: PdfExportProgress) => void,
+  options?: PdfExportOptions
+): Promise<{ filenames: string[] }> {
+  const container =
+    (options?.containerId ? document.getElementById(options.containerId) : null) ||
+    document.getElementById('staging-textbook-sheet') ||
+    document.getElementById('manual-textbook-sheet') ||
+    document.getElementById('textbook-print-container') ||
+    document.body;
+
+  const allSheets = Array.from(container.querySelectorAll<HTMLElement>('.textbook-page-sheet'));
+  if (allSheets.length === 0) {
+    throw new Error('No textbook pages found to export. Please ensure chapter content is loaded.');
+  }
+
+  const pageSelection = parsePageRange(options?.pageRange, allSheets.length);
+  const sheets = pageSelection
+    ? allSheets.filter((_, index) => pageSelection.has(index))
+    : allSheets;
+
+  const base = sanitizeFilename(chapterTitle).replace(/\.pdf$/i, '') || 'Textbook_Chapter';
+  const ext = imageFormat === 'png' ? 'png' : 'jpg';
+  const filenames: string[] = [];
+
+  for (let i = 0; i < sheets.length; i++) {
+    onProgress?.({
+      currentPage: i + 1,
+      totalPages: sheets.length,
+      status: 'rendering',
+      message: `Rendering page ${i + 1} of ${sheets.length}...`
+    });
+
+    const dataUrl = await renderSheetToDataUrlFallback(sheets[i]);
+    const blob = await convertDataUrlToImageBlob(dataUrl, imageFormat);
+    const filename = `${base}_page_${i + 1}.${ext}`;
+    filenames.push(filename);
+
+    if (options?.download !== false) {
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+    }
+  }
+
+  onProgress?.({
+    currentPage: sheets.length,
+    totalPages: sheets.length,
+    status: 'done',
+    message: 'Images exported!'
+  });
+
+  return { filenames };
+}
+
+async function convertDataUrlToImageBlob(dataUrl: string, format: PdfExportImageFormat): Promise<Blob> {
+  if (format === 'jpeg') {
+    const base64 = dataUrl.split(',')[1] || '';
+    const binary = atob(base64);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return new Blob([bytes], { type: 'image/jpeg' });
+  }
+  return new Promise((resolve, reject) => {
+    const image = new Image();
+    image.onload = () => {
+      try {
+        const canvas = document.createElement('canvas');
+        canvas.width = image.width;
+        canvas.height = image.height;
+        const context = canvas.getContext('2d');
+        if (!context) {
+          reject(new Error('Canvas is not available.'));
+          return;
+        }
+        context.drawImage(image, 0, 0);
+        canvas.toBlob((blob) => {
+          if (blob) resolve(blob);
+          else reject(new Error('Could not build PNG blob.'));
+        }, 'image/png');
+      } catch (err) {
+        reject(err);
+      }
+    };
+    image.onerror = () => reject(new Error('Could not decode image.'));
+    image.src = dataUrl;
+  });
 }
 
 async function drawVectorTextOrSvgSafe(fn: () => Promise<void>): Promise<void> {

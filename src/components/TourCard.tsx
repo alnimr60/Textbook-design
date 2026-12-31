@@ -4,7 +4,7 @@ import { BookOpen, X } from 'lucide-react';
 const TOUR_STEPS: Array<{ title: string; text: string }> = [
   {
     title: 'Write in the page',
-    text: 'Click a page and type, or import a .docx, .md or .txt file. Use “Add block” for a new paragraph and “Add image” for a local picture.'
+    text: 'Click a page and type, or import a .docx, .md or .txt file. Use “Add block” for a new paragraph and “Add image” for a picture. On a phone you can take a photo or pinch the page to zoom.'
   },
   {
     title: 'Set the look',

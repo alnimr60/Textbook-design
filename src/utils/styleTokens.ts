@@ -66,6 +66,9 @@ export const DEFAULT_WATERMARK: WatermarkStyle = {
 
 const FALLBACK_HEADING_FONT = "'Newsreader', Georgia, serif";
 const FALLBACK_BODY_FONT = "'Newsreader', Georgia, serif";
+// Non-Latin scripts the theme fonts do not cover. The preview uses these web fonts
+// before the system fallback; the PDF export has its own TrueType copies.
+const SCRIPT_FALLBACK_FONTS = "'Noto Sans Devanagari', 'Noto Sans SC', 'Noto Emoji', 'Segoe UI Emoji', 'Apple Color Emoji', sans-serif";
 
 export const DEFAULT_BODY_TEXT_COLOR = '#262626';
 
@@ -205,8 +208,8 @@ export function resolveDocumentStyle(config: TextbookConfig): ResolvedDocumentSt
   const basePair = getFontPair(config.fontFamily);
   const bodyPair = overrides.bodyFont ? getFontPair(overrides.bodyFont) : basePair;
   const headingPair = overrides.headingFont ? getFontPair(overrides.headingFont) : basePair;
-  const bodyFont = bodyPair.body || FALLBACK_BODY_FONT;
-  const headingFont = headingPair.header || FALLBACK_HEADING_FONT;
+  const bodyFont = `${bodyPair.body || FALLBACK_BODY_FONT}, ${SCRIPT_FALLBACK_FONTS}`;
+  const headingFont = `${headingPair.header || FALLBACK_HEADING_FONT}, ${SCRIPT_FALLBACK_FONTS}`;
 
   const c = overrides.colors || {};
 

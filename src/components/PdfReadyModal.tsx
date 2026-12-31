@@ -1,5 +1,5 @@
-import React from 'react';
-import { Download, Share2, Eye, X, CheckCircle2, FileText } from 'lucide-react';
+import React, { useState } from 'react';
+import { Download, Share2, Eye, X, CheckCircle2, FileText, AlertTriangle } from 'lucide-react';
 
 interface PdfReadyModalProps {
   isOpen: boolean;
@@ -9,6 +9,7 @@ interface PdfReadyModalProps {
   filename: string;
   chapterTitle?: string;
   totalPages?: number;
+  warnings?: string[];
 }
 
 export const PdfReadyModal: React.FC<PdfReadyModalProps> = ({
@@ -18,8 +19,10 @@ export const PdfReadyModal: React.FC<PdfReadyModalProps> = ({
   pdfUrl,
   filename,
   chapterTitle,
-  totalPages
+  totalPages,
+  warnings
 }) => {
+  const [showPreview, setShowPreview] = useState(false);
   if (!isOpen || !pdfBlob || !pdfUrl) return null;
 
   const isIOS =
@@ -108,6 +111,42 @@ export const PdfReadyModal: React.FC<PdfReadyModalProps> = ({
           <span className="text-xs font-semibold text-neutral-800 truncate">
             {filename}
           </span>
+        </div>
+
+        {warnings && warnings.length > 0 && (
+          <div
+            data-testid="pdf-warnings"
+            className="mb-4 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-900">Some text is missing from this PDF</p>
+                {warnings.map((warning, i) => (
+                  <p key={i} className="mt-1 text-[11px] leading-relaxed text-amber-800 break-words">
+                    {warning}
+                  </p>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
+
+        <div className="mb-4">
+          <button
+            type="button"
+            onClick={() => setShowPreview((value) => !value)}
+            className="text-xs font-semibold text-neutral-600 hover:text-neutral-900"
+          >
+            {showPreview ? 'Hide preview' : 'Preview PDF'}
+          </button>
+          {showPreview && (
+            <iframe
+              src={pdfUrl}
+              title="PDF preview"
+              className="w-full h-64 mt-2 rounded-lg border border-neutral-200"
+            />
+          )}
         </div>
 
         {/* Action Buttons */}
