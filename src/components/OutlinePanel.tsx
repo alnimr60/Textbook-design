@@ -12,6 +12,8 @@ interface OutlinePanelProps {
   top?: React.ReactNode;
   /** Extra content pinned below the list (phone drawer actions). */
   footer?: React.ReactNode;
+  /** Phone drawer: let the parent container scroll the whole panel as one column. */
+  pageScroll?: boolean;
 }
 
 export const OutlinePanel: React.FC<OutlinePanelProps> = ({
@@ -20,13 +22,18 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
   onJump,
   onCollapse,
   top,
-  footer
+  footer,
+  pageScroll = false
 }) => {
   const headingCount = Math.max(0, entries.length - 1);
 
   return (
-    <div className="flex flex-col h-full min-h-0 bg-white">
-      {top && <div className="shrink-0 max-h-[55%] overflow-y-auto overscroll-contain">{top}</div>}
+    <div className={pageScroll ? 'flex flex-col min-h-full bg-white' : 'flex flex-col h-full min-h-0 bg-white'}>
+      {top && (
+        <div className={pageScroll ? 'shrink-0' : 'shrink-0 max-h-[55%] overflow-y-auto overscroll-contain'}>
+          {top}
+        </div>
+      )}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-100 shrink-0">
         <div className="min-w-0">
           <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-neutral-400">
@@ -50,7 +57,14 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
         )}
       </div>
 
-      <nav className="flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-2 space-y-0.5" aria-label="Document outline">
+      <nav
+        className={
+          pageScroll
+            ? 'px-2 py-2 space-y-0.5'
+            : 'flex-1 min-h-0 overflow-y-auto overscroll-contain px-2 py-2 space-y-0.5'
+        }
+        aria-label="Document outline"
+      >
         {entries.map((entry) => {
           const active = activeKey === entry.key;
           return (
@@ -79,7 +93,11 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
         })}
       </nav>
 
-      {footer && <div className="border-t border-neutral-100 shrink-0">{footer}</div>}
+      {footer && (
+        <div className={pageScroll ? 'border-t border-neutral-100' : 'border-t border-neutral-100 shrink-0'}>
+          {footer}
+        </div>
+      )}
     </div>
   );
 };

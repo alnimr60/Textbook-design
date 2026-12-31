@@ -221,6 +221,13 @@ label {
   touch-action: pan-x pan-y;
 }
 
+/* Phone left menu: one finger scrolls the menu, not the page behind it. */
+.ph-drawer-scroll {
+  touch-action: pan-y;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
 /* Bottom sheets on phones leave room for the home indicator. */
 .ph-sheet-safe {
   padding-bottom: calc(1.25rem + env(safe-area-inset-bottom));

@@ -1652,7 +1652,10 @@ export default function App() {
   );
 
   const drawerFooter = (
-    <div className="p-3 space-y-3">
+    <div
+      className="p-3 space-y-3"
+      style={{ paddingBottom: 'calc(0.75rem + env(safe-area-inset-bottom))' }}
+    >
       <div className="flex justify-center text-[11px] text-neutral-500">
         <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
       </div>
@@ -2084,13 +2087,14 @@ export default function App() {
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain ph-drawer-scroll">
               <OutlinePanel
                 entries={outline}
                 activeKey={activeOutlineKey}
                 onJump={jumpToEntry}
                 top={bookPanel}
                 footer={drawerFooter}
+                pageScroll
               />
             </div>
           </div>
