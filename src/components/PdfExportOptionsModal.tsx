@@ -43,7 +43,8 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
 
   if (!isOpen) return null;
 
-  const update = (patch: Partial<ExportSettings>) => setSettings((prev) => ({ ...prev, ...patch }));
+  const update = (patch: Partial<ExportSettings>) =>
+    setSettings((prev) => ({ ...prev, ...patch, ...(patch.preset ? {} : { preset: 'custom' }) }));
 
   const applyPreset = (preset: ExportSettings['preset']) => {
     if (preset === 'print') {
@@ -58,12 +59,12 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 select-none">
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="fixed inset-0 bg-black/60 backdrop-blur-xs" onClick={onClose} />
-      <div className="relative w-full max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 sm:p-6 max-h-[90vh] overflow-y-auto">
+      <div className="relative w-full max-w-lg bg-white rounded-t-3xl sm:rounded-2xl shadow-2xl border border-neutral-200 z-10 p-5 sm:p-6 max-h-[90vh] overflow-y-auto ph-sheet-safe">
         <div className="flex items-center justify-between pb-3 border-b border-neutral-100">
           <h3 className="font-bold text-base text-neutral-900">Export options</h3>
-          <button onClick={onClose} className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full">
+          <button type="button" onClick={onClose} aria-label="Close" className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full cursor-pointer">
             <X className="w-4 h-4" />
           </button>
         </div>
@@ -74,7 +75,7 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             <select
               value={settings.preset}
               onChange={(e) => applyPreset(e.target.value as ExportSettings['preset'])}
-              className="mt-1 w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             >
               <option value="print">Print-ready (searchable, crop marks)</option>
               <option value="screen">Screen (smaller file)</option>
@@ -88,7 +89,7 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             <select
               value={settings.exportAs}
               onChange={(e) => update({ exportAs: e.target.value as ExportSettings['exportAs'] })}
-              className="mt-1 w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             >
               <option value="pdf">PDF</option>
               <option value="png">Images (PNG)</option>
@@ -116,7 +117,7 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
               value={settings.pageRange}
               onChange={(e) => update({ pageRange: e.target.value })}
               placeholder="All pages"
-              className="mt-1 w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             />
           </div>
 
@@ -133,7 +134,7 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
               type="password"
               value={settings.password}
               onChange={(e) => update({ password: e.target.value })}
-              className="mt-1 w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             />
           </div>
 
@@ -144,25 +145,26 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             <input
               value={settings.watermarkText}
               onChange={(e) => update({ watermarkText: e.target.value })}
-              className="mt-1 w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             />
           </div>
 
           <div className="border-t border-neutral-100 pt-3 space-y-2">
             <p className="text-xs font-semibold text-neutral-700">Metadata</p>
-            <input value={settings.author} onChange={(e) => update({ author: e.target.value })} placeholder="Author" className="w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm" />
-            <input value={settings.subject} onChange={(e) => update({ subject: e.target.value })} placeholder="Subject" className="w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm" />
-            <input value={settings.keywords} onChange={(e) => update({ keywords: e.target.value })} placeholder="Keywords (comma separated)" className="w-full h-9 rounded-lg border border-neutral-200 px-2 text-sm" />
+            <input value={settings.author} onChange={(e) => update({ author: e.target.value })} placeholder="Author" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
+            <input value={settings.subject} onChange={(e) => update({ subject: e.target.value })} placeholder="Subject" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
+            <input value={settings.keywords} onChange={(e) => update({ keywords: e.target.value })} placeholder="Keywords (comma separated)" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
           </div>
         </div>
 
         <div className="mt-5 flex gap-2">
-          <button onClick={onClose} className="flex-1 h-10 rounded-lg border border-neutral-200 text-sm font-semibold text-neutral-700 hover:bg-neutral-50">
+          <button type="button" onClick={onClose} className="flex-1 min-h-[44px] sm:min-h-0 sm:h-10 rounded-lg border border-neutral-200 text-sm font-semibold text-neutral-700 hover:bg-neutral-50 cursor-pointer">
             Cancel
           </button>
           <button
             onClick={() => onExport(settings)}
-            className="flex-1 h-10 rounded-lg bg-neutral-900 text-white text-sm font-bold hover:bg-neutral-800 flex items-center justify-center gap-2"
+            type="button"
+            className="flex-1 min-h-[44px] sm:min-h-0 sm:h-10 rounded-lg bg-neutral-900 text-white text-sm font-bold hover:bg-neutral-800 flex items-center justify-center gap-2 cursor-pointer"
           >
             {settings.exportAs === 'pdf' ? <FileText className="w-4 h-4" /> : <FileImage className="w-4 h-4" />}
             Export

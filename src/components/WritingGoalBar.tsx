@@ -31,7 +31,7 @@ export const WritingGoalBar: React.FC<{
   }, [open]);
 
   return (
-    <div className="flex flex-wrap items-center justify-center gap-1.5" data-writing-goal>
+    <div className="flex shrink-0 items-center justify-center gap-1.5" data-writing-goal>
       <span data-testid="word-count">{formatNumber(summary.words)} words</span>
       <span aria-hidden="true">·</span>
       <span>{summary.readingMinutes} min read</span>

@@ -1832,7 +1832,7 @@ export default function App() {
 
           {/* Desktop status bar: page count + zoom */}
           {isDesktop && (
-            <footer className="shrink-0 h-8 px-4 flex items-center justify-center gap-3 bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
+            <footer className="shrink-0 min-h-8 px-4 py-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 whitespace-nowrap bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
               <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
               <span aria-hidden="true">·</span>
               <span data-testid="page-count" data-preview-pages={previewPageCount} data-staging-pages={stagingPageCount}>
