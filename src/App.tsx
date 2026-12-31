@@ -1389,6 +1389,21 @@ export default function App() {
     }
   }, [isDesktop]);
 
+  // Phone menu or design sheet open: stop the page behind it from scrolling.
+  // An active fling would otherwise keep moving and swallow touches on the menu.
+  useEffect(() => {
+    if (isDesktop || (!drawerOpen && !sheetOpen)) return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const previous = scroller.style.overflow;
+    // Re-assigning scrollTop cancels any running momentum scroll on the page.
+    scroller.scrollTop = scroller.scrollTop;
+    scroller.style.overflow = 'hidden';
+    return () => {
+      scroller.style.overflow = previous;
+    };
+  }, [isDesktop, drawerOpen, sheetOpen]);
+
   const handleBackgroundClick = () => {
     setSelectedBlockId(null);
     setEditingBlockId(null);
@@ -1402,6 +1417,8 @@ export default function App() {
     if (closeDrawerAfter) setDrawerOpen(false);
     const scroller = scrollRef.current;
     if (!scroller) return;
+    // The drawer locks page scrolling while it is open; unlock before jumping.
+    if (!isDesktop) scroller.style.overflow = '';
 
     const run = () => {
       if (!blockId) {
