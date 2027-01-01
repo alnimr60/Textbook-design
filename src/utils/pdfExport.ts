@@ -390,6 +390,18 @@ function resolveCanonicalFontFamily(cssFontFamily: string): string {
   if (lower.includes('sans') || lower.includes('system-ui') || lower.includes('arial') || lower.includes('helvetica')) {
     return 'Inter';
   }
+  // Generic CSS serif stacks (ui-serif, Georgia, Cambria, Times, ...) render as the
+  // browser's default serif in the preview; map them to the built-in Times font so
+  // the PDF keeps the same letter shapes and widths instead of falling back to Newsreader.
+  if (
+    lower.includes('times') ||
+    lower.includes('georgia') ||
+    lower.includes('cambria') ||
+    lower.includes('ui-serif') ||
+    lower.includes('serif')
+  ) {
+    return 'Times Roman';
+  }
   return 'Newsreader';
 }
 
@@ -421,6 +433,8 @@ function getStandardFallbackForFamily(family: string, variant: FontVariantKey): 
 }
 
 async function fetchTtfBinary(family: string, variant: FontVariantKey): Promise<Uint8Array | null> {
+  // Built-in PDF standard fonts (Times, Helvetica, Courier) have no TTF to fetch.
+  if (family === 'Times Roman') return null;
   const weight = variant === 'bold' || variant === 'bolditalic' ? '700' : '400';
   const italic = variant === 'italic' || variant === 'bolditalic' ? '1' : '0';
   const cacheKey = `${family}:${italic}:${weight}`;
@@ -1105,44 +1119,87 @@ function extractVectorWordTokens(
           );
           if (clientRects.length === 0) continue;
 
-          // Usually 1 rect; if a long token wrapped across inline lines without spaces, render primary rect
-          const rect = clientRects[0];
-          const xPt = (rect.left - sheetRect.left) * scaleX;
-          const yTopPt = (rect.top - sheetRect.top) * scaleY;
-          const widthPt = rect.width * scaleX;
-          const heightPt = rect.height * scaleY;
-
-          // Compute exact baseline relative to inline rect top using Canvas font metrics
-          const halfLeadingPx = (rect.height - (ascentPx + descentPx)) / 2;
-          const baselineFromTopPx = rect.top - sheetRect.top + halfLeadingPx + ascentPx;
-          const baselineYPt = pageHeightPt - baselineFromTopPx * scaleY;
-
-          if (
-            xPt + widthPt < -2 ||
-            xPt > pageWidthPt + 2 ||
-            baselineYPt < -10 ||
-            baselineYPt > pageHeightPt + 10
-          ) {
-            continue;
+          // A word can wrap across lines (e.g. "non-progressive" split at the hyphen).
+          // Draw one token per visual fragment so text never spills past its line.
+          const fragments: Array<{ rect: DOMRect; text: string }> = [];
+          if (clientRects.length === 1) {
+            fragments.push({ rect: clientRects[0], text: transformed });
+          } else {
+            // Group each character of the word into the client rect it actually occupies.
+            const fragTexts = clientRects.map(() => '');
+            for (let ci = start; ci < end; ci++) {
+              try {
+                range.setStart(textNode, ci);
+                range.setEnd(textNode, ci + 1);
+                const cr = range.getClientRects();
+                if (!cr || cr.length === 0) continue;
+                const cRect = cr[0];
+                let best = 0;
+                let bestDist = Infinity;
+                for (let ri = 0; ri < clientRects.length; ri++) {
+                  const r = clientRects[ri];
+                  const dy = Math.abs(cRect.top - r.top);
+                  if (dy < bestDist) {
+                    bestDist = dy;
+                    best = ri;
+                  }
+                }
+                fragTexts[best] += transformed.charAt(ci - start);
+              } catch {
+                // Skip characters we cannot measure safely.
+              }
+            }
+            for (let ri = 0; ri < clientRects.length; ri++) {
+              if (fragTexts[ri].trim()) {
+                fragments.push({ rect: clientRects[ri], text: fragTexts[ri] });
+              }
+            }
+            if (fragments.length === 0) {
+              fragments.push({ rect: clientRects[0], text: transformed });
+            }
           }
 
-          rawTokens.push({
-            text: transformed,
-            xPt,
-            yTopPt,
-            widthPt,
-            heightPt,
-            baselineYPt,
-            fontSizePt,
-            letterSpacingPt,
-            fontFamily,
-            fontStyle,
-            color,
-            colorKey,
-            isDropCap,
-            isSubOrSuper,
-            hasTrailingSpace: false
-          });
+          for (const frag of fragments) {
+            const rect = frag.rect;
+            const fragText = frag.text;
+            if (!fragText) continue;
+            const xPt = (rect.left - sheetRect.left) * scaleX;
+            const yTopPt = (rect.top - sheetRect.top) * scaleY;
+            const widthPt = rect.width * scaleX;
+            const heightPt = rect.height * scaleY;
+
+            // Compute exact baseline relative to inline rect top using Canvas font metrics
+            const halfLeadingPx = (rect.height - (ascentPx + descentPx)) / 2;
+            const baselineFromTopPx = rect.top - sheetRect.top + halfLeadingPx + ascentPx;
+            const baselineYPt = pageHeightPt - baselineFromTopPx * scaleY;
+
+            if (
+              xPt + widthPt < -2 ||
+              xPt > pageWidthPt + 2 ||
+              baselineYPt < -10 ||
+              baselineYPt > pageHeightPt + 10
+            ) {
+              continue;
+            }
+
+            rawTokens.push({
+              text: fragText,
+              xPt,
+              yTopPt,
+              widthPt,
+              heightPt,
+              baselineYPt,
+              fontSizePt,
+              letterSpacingPt,
+              fontFamily,
+              fontStyle,
+              color,
+              colorKey,
+              isDropCap,
+              isSubOrSuper,
+              hasTrailingSpace: false
+            });
+          }
         } catch {
           // Skip invalid DOM Range offsets safely
         }
@@ -1583,47 +1640,62 @@ async function drawVectorTextLayer(
           lastLineHadTrailingSpace = firstTok.hasTrailingSpace;
           emitted = true;
         } else {
-          const tjArr = PDFArray.withContext(pdfDoc.context);
-          let cursorX = runStartX;
+          // Draw each word on its own DOM x with its own horizontal scale so the
+          // PDF glyph widths match the preview's word widths (no inter-word gaps).
           let prevWordEndX = runStartX;
-
           for (let ti = 0; ti < run.tokens.length; ti++) {
             const tok = run.tokens[ti];
-            let wordStartX = cursorX;
-
-            if (ti > 0) {
-              const prevTok = run.tokens[ti - 1];
-              const minSafeX = prevTok.hasTrailingSpace
+            const minSafeX =
+              ti > 0 && run.tokens[ti - 1].hasTrailingSpace
                 ? prevWordEndX + Math.max(run.fontSizePt * 0.18, 1.2)
-                : prevWordEndX - 0.3;
-              const targetX = Math.max(tok.xPt, minSafeX);
-              const deltaPt = targetX - cursorX;
-              if (Math.abs(deltaPt) > 0.05) {
-                const adj = Math.round((-deltaPt / (run.fontSizePt * effectiveScale)) * 1000);
-                if (adj !== 0) {
-                  tjArr.push(PDFNumber.of(adj));
-                  cursorX += (-adj / 1000) * run.fontSizePt * effectiveScale;
-                }
-              }
-              wordStartX = cursorX;
+                : ti > 0
+                ? prevWordEndX - 0.3
+                : runStartX;
+            const targetX = ti > 0 ? Math.max(tok.xPt, minSafeX) : runStartX;
+
+            // Per-word scale: make the embedded font's word width match the DOM word width.
+            const domW = tok.widthPt;
+            let ttfW = 0;
+            try {
+              ttfW = run.entry.font.widthOfTextAtSize(tok.text, run.fontSizePt) + tok.text.length * rawCsPt;
+            } catch {
+              ttfW = domW;
+            }
+            const rawWordScale = ttfW > 1 && domW > 1 ? domW / ttfW : 1;
+            const wordScale = Math.min(1.22, Math.max(0.74, rawWordScale));
+            const tzPct = Math.abs(wordScale - 1) <= 0.015 ? 100 : wordScale * 100;
+            const effectiveWordScale = tzPct / 100;
+            const effectiveWordTc = effectiveWordScale > 0 ? Number((rawCsPt / effectiveWordScale).toFixed(3)) : 0;
+
+            setTzIfNeeded(tzPct);
+            const csStr = effectiveWordTc.toFixed(3);
+            if (csStr !== lastCharSpaceStr) {
+              operators.push(setCharacterSpacing(effectiveWordTc));
+              lastCharSpaceStr = csStr;
             }
 
-            const wordOnlyW =
-              (run.entry.font.widthOfTextAtSize(tok.text, run.fontSizePt) +
-                tok.text.length * effectiveTc) *
-              effectiveScale;
-            prevWordEndX = wordStartX + wordOnlyW;
+            operators.push(
+              setTextMatrix(
+                1,
+                0,
+                0,
+                1,
+                Number(targetX.toFixed(2)),
+                Number(run.baselineYPt.toFixed(2))
+              )
+            );
 
             const piece = tok.hasTrailingSpace ? `${tok.text} ` : tok.text;
-            tjArr.push(run.entry.font.encodeText(piece));
-            const pieceW =
-              (run.entry.font.widthOfTextAtSize(piece, run.fontSizePt) +
-                piece.length * effectiveTc) *
-              effectiveScale;
-            cursorX = wordStartX + pieceW;
+            try {
+              operators.push(showText(run.entry.font.encodeText(piece)));
+            } catch {
+              // Skip unencodable word safely
+            }
+
+            const pieceW = (run.entry.font.widthOfTextAtSize(piece, run.fontSizePt) + piece.length * effectiveWordTc) * effectiveWordScale;
+            prevWordEndX = targetX + pieceW;
           }
 
-          operators.push(PDFOperator.of(PDFOperatorNames.ShowTextAdjusted, [tjArr]));
           lastLineVisualEndX = prevWordEndX;
           lastLineBaselineY = run.baselineYPt;
           lastLineHadTrailingSpace = lastTokInRun.hasTrailingSpace;
