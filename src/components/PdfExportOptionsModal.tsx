@@ -50,7 +50,7 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
     if (preset === 'print') {
       update({ preset, quality: 'searchable', exportAs: 'pdf', bookmarks: true, watermarkText: '' });
     } else if (preset === 'screen') {
-      update({ preset, quality: 'small', exportAs: 'pdf', bookmarks: true, watermarkText: '' });
+      update({ preset, quality: 'searchable', exportAs: 'pdf', bookmarks: true, watermarkText: '' });
     } else if (preset === 'archive') {
       update({ preset, quality: 'searchable', exportAs: 'pdf', bookmarks: true, watermarkText: '' });
     } else {
@@ -77,9 +77,9 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
               onChange={(e) => applyPreset(e.target.value as ExportSettings['preset'])}
               className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
             >
-              <option value="print">Print-ready (searchable, crop marks)</option>
-              <option value="screen">Screen (smaller file)</option>
-              <option value="archive">Archive (searchable, no marks)</option>
+              <option value="print">Print (searchable, crop marks)</option>
+              <option value="screen">Screen (searchable, no marks)</option>
+              <option value="archive">Archive (searchable)</option>
               <option value="custom">Custom</option>
             </select>
           </div>
@@ -102,11 +102,11 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             <div className="mt-1 flex gap-3">
               <label className="flex items-center gap-1.5 text-sm">
                 <input type="radio" checked={settings.quality === 'searchable'} onChange={() => update({ quality: 'searchable' })} />
-                Searchable text
+                Searchable text (vector)
               </label>
               <label className="flex items-center gap-1.5 text-sm">
                 <input type="radio" checked={settings.quality === 'small'} onChange={() => update({ quality: 'small' })} />
-                Smaller (raster)
+                Page images (raster)
               </label>
             </div>
           </div>

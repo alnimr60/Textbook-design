@@ -2110,7 +2110,7 @@ async function renderSheetToDataUrlFallback(sheet: HTMLElement): Promise<string>
 
   try {
     const canvas = await html2canvas(clone, {
-      scale: 2.2,
+      scale: 300 / 96,
       useCORS: true,
       allowTaint: true,
       logging: false,
@@ -2124,7 +2124,7 @@ async function renderSheetToDataUrlFallback(sheet: HTMLElement): Promise<string>
       },
       ignoreElements: (element) => element.classList?.contains('no-print') || false
     });
-    return canvas.toDataURL('image/jpeg', 0.9);
+    return canvas.toDataURL('image/jpeg', 0.92);
   } catch {
     return await renderSheetFallback(clone);
   } finally {
@@ -2973,13 +2973,59 @@ export async function downloadDirectPdf(
   const signal = options?.signal;
   await new Promise((resolve) => setTimeout(resolve, 60));
 
+  const printHouse = options?.printHouse;
+  const bleedMm = printHouse
+    ? Math.max(0, Math.min(10, printHouse.bleedMm ?? 3))
+    : 0;
+  const cropMarks = Boolean(printHouse?.cropMarks) && bleedMm > 0;
+  const mediaWidth = dims.width + 2 * bleedMm;
+  const mediaHeight = dims.height + 2 * bleedMm;
+
+  const parseCssColor = (value: string): [number, number, number] => {
+    const match = /rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/.exec(value || '');
+    if (match) return [Number(match[1]), Number(match[2]), Number(match[3])];
+    return [255, 255, 255];
+  };
+
+  const drawRasterCropMarks = (pdf: jsPDF, bleed: number) => {
+    if (!cropMarks) return;
+    const gapPt = Math.min(1.5, (bleed * 72) / 25.4 / 3);
+    const bleedPt = (bleed * 72) / 25.4;
+    const lenPt = Math.max(1.5, bleedPt - gapPt - 1);
+    const gapMm = (gapPt * 25.4) / 72;
+    const lenMm = (lenPt * 25.4) / 72;
+    const trimX = bleed;
+    const trimY = bleed;
+    const trimW = dims.width;
+    const trimH = dims.height;
+    const corners = [
+      { x: trimX, y: trimY + trimH, sx: -1, sy: 1 },
+      { x: trimX + trimW, y: trimY + trimH, sx: 1, sy: 1 },
+      { x: trimX, y: trimY, sx: -1, sy: -1 },
+      { x: trimX + trimW, y: trimY, sx: 1, sy: -1 }
+    ];
+    pdf.setDrawColor(0, 0, 0);
+    pdf.setLineWidth(0.25 * (25.4 / 72));
+    for (const c of corners) {
+      try {
+        pdf.line(c.x + c.sx * (gapMm + lenMm), c.y, c.x + c.sx * gapMm, c.y);
+        pdf.line(c.x, c.y + c.sy * gapMm, c.x, c.y + c.sy * (gapMm + lenMm));
+      } catch {
+        // Crop marks are optional; the PDF still exports without them.
+      }
+    }
+  };
+
+  const rasterOutlineEntries: Array<{ title: string; level: number; pageNumber: number }> = [];
+  const seenRasterOutlineKeys = new Set<string>();
+
   const buildRasterPdf = async (): Promise<PdfExportResult> => {
     try {
       const password = options?.password;
       const pdf = new jsPDF({
-        orientation: dims.width > dims.height ? 'landscape' : 'portrait',
+        orientation: mediaWidth > mediaHeight ? 'landscape' : 'portrait',
         unit: 'mm',
-        format: [dims.width, dims.height],
+        format: [mediaWidth, mediaHeight],
         compress: true,
         encryption: password
           ? { userPassword: password, ownerPassword: password, userPermissions: ['print'] }
@@ -3006,16 +3052,63 @@ export async function downloadDirectPdf(
         const imgData = await renderSheetToDataUrlFallback(sheet);
         const format = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
 
-        if (i > 0) pdf.addPage([dims.width, dims.height], 'portrait');
-        pdf.addImage(imgData, format, 0, 0, dims.width, dims.height, undefined, 'SLOW');
+        // Collect bookmarks for this page (same rules as the vector path).
+        if (i === 0) {
+          const key = `0-${title || 'Chapter'}`;
+          if (!seenRasterOutlineKeys.has(key)) {
+            seenRasterOutlineKeys.add(key);
+            rasterOutlineEntries.push({ title: title || 'Chapter', level: 0, pageNumber: i + 1 });
+          }
+        }
+        const headingEls = sheet.querySelectorAll<HTMLElement>(
+          '[data-block-type="heading-1"], [data-block-type="heading-2"], [data-block-type="heading-3"]'
+        );
+        for (const el of Array.from(headingEls)) {
+          const block = el.closest<HTMLElement>('[data-block-id]');
+          if (!block) continue;
+          const blockType = block.getAttribute('data-block-type');
+          if (blockType !== 'heading-1' && blockType !== 'heading-2' && blockType !== 'heading-3') continue;
+          if (el !== block && !block.contains(el)) continue;
+          const headingText = (el.textContent || '').replace(/\s+/g, ' ').trim();
+          if (!headingText) continue;
+          const bType = block.getAttribute('data-block-type') || el.getAttribute('data-block-type');
+          const level = bType === 'heading-1' ? 1 : bType === 'heading-2' ? 2 : 3;
+          const dedupKey = `${level}-${headingText}`;
+          if (seenRasterOutlineKeys.has(dedupKey)) continue;
+          seenRasterOutlineKeys.add(dedupKey);
+          rasterOutlineEntries.push({ title: headingText, level, pageNumber: i + 1 });
+        }
+
+        if (i > 0) pdf.addPage([mediaWidth, mediaHeight], 'portrait');
+        const [br, bg, bb] = parseCssColor(window.getComputedStyle(sheet).backgroundColor || '#ffffff');
+        if (bleedMm > 0) {
+          pdf.setFillColor(br, bg, bb);
+          pdf.rect(0, 0, mediaWidth, mediaHeight, 'F');
+        }
+        pdf.addImage(imgData, format, bleedMm, bleedMm, dims.width, dims.height, undefined, 'SLOW');
         const watermark = options?.watermarkText?.trim();
         if (watermark) {
           pdf.setTextColor(120, 120, 120);
           pdf.setFontSize(Math.min(dims.width, dims.height) * 0.45);
-          pdf.text(watermark.slice(0, 60), dims.width / 2, dims.height / 2, {
+          pdf.text(watermark.slice(0, 60), bleedMm + dims.width / 2, bleedMm + dims.height / 2, {
             align: 'center',
             angle: 35
           });
+        }
+        drawRasterCropMarks(pdf, bleedMm);
+      }
+
+      if (options?.bookmarks !== false) {
+        try {
+          const stack: Array<{ level: number; node: any }> = [{ level: -1, node: null }];
+          for (const entry of rasterOutlineEntries) {
+            while (stack.length > 1 && stack[stack.length - 1].level >= entry.level) stack.pop();
+            const parent = stack[stack.length - 1].node;
+            const node = pdf.outline.add(parent, entry.title.trim(), { pageNumber: entry.pageNumber });
+            stack.push({ level: entry.level, node });
+          }
+        } catch {
+          // Bookmarks are optional; the PDF still exports without them.
         }
       }
 
@@ -3184,7 +3277,11 @@ export async function downloadDirectPdf(
 
       // Collect PDF outline bookmarks for this page
       if (i === 0) {
-        outlineEntries.push({ title: title || 'Chapter', level: 0, page, topPt: heightPt });
+        const chapterDedupKey = `0-${title || 'Chapter'}`;
+        if (!seenOutlineKeys.has(chapterDedupKey)) {
+          seenOutlineKeys.add(chapterDedupKey);
+          outlineEntries.push({ title: title || 'Chapter', level: 0, page, topPt: heightPt });
+        }
       }
       const headingEls = sheet.querySelectorAll<HTMLElement>(
         '[data-block-type="heading-1"], [data-block-type="heading-2"], [data-block-type="heading-3"]'
@@ -3210,7 +3307,7 @@ export async function downloadDirectPdf(
           0,
           Math.min(heightPt, heightPt - ((r.top - sheetRect.top) / sheetRect.height) * heightPt)
         );
-        const dedupKey = `${page}-${level}-${headingText}`;
+        const dedupKey = `${level}-${headingText}`;
         if (seenOutlineKeys.has(dedupKey)) continue;
         seenOutlineKeys.add(dedupKey);
         outlineEntries.push({ title: headingText, level, page, topPt });
