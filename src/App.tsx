@@ -1389,9 +1389,11 @@ export default function App() {
     }
   }, [isDesktop]);
 
-  // Phone menu or design sheet open: stop the page behind it from scrolling.
-  // On iPhone, the page can still be moving after a flick. That motion takes the
-  // first touch on the menu, so the menu does not scroll until the page stops.
+  // Phone menu or design sheet open: keep the page behind it still.
+  // iPhone Safari can still scroll an overflow-hidden element by touch, and a
+  // swipe inside the menu can pull the page behind it. So lock the page
+  // scroller, hold its scroll place, and block touch drags that are not inside
+  // a scrollable menu or sheet area.
   useLayoutEffect(() => {
     if (isDesktop || (!drawerOpen && !sheetOpen)) return;
     const scroller = scrollRef.current;
@@ -1400,29 +1402,41 @@ export default function App() {
     const savedTop = scroller.scrollTop;
     const savedLeft = scroller.scrollLeft;
     const previousOverflow = scroller.style.overflow;
-    const previousDisplay = scroller.style.display;
+    const previousTouchAction = scroller.style.touchAction;
 
-    // A real scroll write (new value, then the old one) stops the current motion.
-    scroller.scrollTop = savedTop + 1;
-    scroller.scrollTop = savedTop;
-    scroller.scrollLeft = savedLeft;
+    const holdPlace = () => {
+      if (scroller.scrollTop !== savedTop) scroller.scrollTop = savedTop;
+      if (scroller.scrollLeft !== savedLeft) scroller.scrollLeft = savedLeft;
+    };
+
+    const isScrollable = (start: Element | null): boolean => {
+      let node: HTMLElement | null = start as HTMLElement | null;
+      while (node && node !== document.body && node !== document.documentElement) {
+        if (node.scrollHeight > node.clientHeight + 1) {
+          const oy = window.getComputedStyle(node).overflowY;
+          if (oy === 'auto' || oy === 'scroll') return true;
+        }
+        node = node.parentElement;
+      }
+      return false;
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      // Let the open menu, sheet and its menus scroll. Block everything else.
+      if (isScrollable(e.target as Element | null)) return;
+      e.preventDefault();
+    };
+
     scroller.style.overflow = 'hidden';
-
-    // Take the page scroller out of layout for a moment so the phone drops any
-    // motion that is still running. It comes back at the same place, locked.
-    let restoreTimer: number | null = window.setTimeout(() => {
-      restoreTimer = null;
-      scroller.style.display = previousDisplay;
-      scroller.style.overflow = 'hidden';
-      scroller.scrollTop = savedTop;
-      scroller.scrollLeft = savedLeft;
-    }, 150);
-    scroller.style.display = 'none';
+    scroller.style.touchAction = 'none';
+    scroller.addEventListener('scroll', holdPlace, { passive: true });
+    document.addEventListener('touchmove', onTouchMove, { passive: false });
 
     return () => {
-      if (restoreTimer !== null) window.clearTimeout(restoreTimer);
-      scroller.style.display = previousDisplay;
+      document.removeEventListener('touchmove', onTouchMove);
+      scroller.removeEventListener('scroll', holdPlace);
       scroller.style.overflow = previousOverflow;
+      scroller.style.touchAction = previousTouchAction;
       scroller.scrollTop = savedTop;
       scroller.scrollLeft = savedLeft;
     };

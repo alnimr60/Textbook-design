@@ -37,6 +37,7 @@ html,
 body {
   -webkit-text-size-adjust: 100%;
   text-size-adjust: 100%;
+  overscroll-behavior: none;
 }
 
 /* Drop caps are rendered with an explicit floated element for consistent preview & PDF capture */
