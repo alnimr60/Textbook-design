@@ -61,6 +61,8 @@ npm run lint       # TypeScript check
 npm test           # unit tests (vitest)
 npm run build      # production build + server bundle
 npm start          # serve the production build
+npm run test:phone # phone browser tests (WebKit, iPhone 13 size, production build)
+npm run lighthouse:mobile # mobile Lighthouse check on the production build
 ```
 
 ## Project layout
