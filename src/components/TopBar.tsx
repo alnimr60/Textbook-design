@@ -59,7 +59,7 @@ const menuItem =
   'w-full flex items-center gap-2.5 px-3 py-2 text-left text-xs font-semibold text-neutral-700 hover:bg-neutral-50 hover:text-neutral-950 cursor-pointer';
 
 const menuLabel =
-  'px-3 pt-2 pb-1 text-[10px] font-bold uppercase tracking-wider text-neutral-400';
+  'px-3 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-neutral-400';
 
 export const TopBar: React.FC<TopBarProps> = ({
   title,

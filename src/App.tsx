@@ -1783,7 +1783,7 @@ export default function App() {
           {drawerLibraryOpen && (
             <div className="pt-1.5 space-y-3">
               <div>
-                <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                <div className="px-1 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                   Templates
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1801,7 +1801,7 @@ export default function App() {
                 </div>
               </div>
               <div>
-                <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                <div className="px-1 pb-1.5 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                   Examples
                 </div>
                 <div className="space-y-0.5">

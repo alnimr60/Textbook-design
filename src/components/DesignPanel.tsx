@@ -189,10 +189,10 @@ const ToggleRow: React.FC<{
   checked: boolean;
   onChange: (checked: boolean) => void;
 }> = ({ label, hint, checked, onChange }) => (
-  <label className="flex items-center justify-between gap-3 p-2.5 min-h-[44px] rounded-xl bg-neutral-50 border border-neutral-200/80 cursor-pointer">
+  <label className="flex items-center justify-between gap-3 px-0.5 py-2 min-h-[44px] border-b border-neutral-100 last:border-b-0 cursor-pointer">
     <span>
       <span className="block text-xs font-semibold text-neutral-800">{label}</span>
-      {hint && <span className="block text-[10px] text-neutral-400 mt-0.5">{hint}</span>}
+      {hint && <span className="block text-[11px] text-neutral-400 mt-0.5">{hint}</span>}
     </span>
     <input
       type="checkbox"
@@ -217,10 +217,10 @@ const PillChoice: React.FC<{
           key={opt.id}
           type="button"
           onClick={() => onChange(opt.id)}
-          className={`min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-xl border text-[13px] sm:text-xs transition-all cursor-pointer active:scale-95 ${
+          className={`min-h-[44px] sm:min-h-0 px-2.5 py-2 rounded-xl border text-[13px] sm:text-xs transition-colors cursor-pointer ${
             selected
-              ? 'bg-neutral-950 text-white border-neutral-950 font-bold shadow-xs'
-              : 'bg-white hover:bg-neutral-50 text-neutral-700 border-neutral-200'
+              ? 'bg-neutral-950 text-white border-neutral-950 font-bold'
+              : 'bg-transparent hover:bg-neutral-100 text-neutral-700 border-transparent'
           }`}
         >
           {opt.label}
@@ -285,7 +285,7 @@ const NumberField: React.FC<{
   onChange: (value: number) => void;
 }> = ({ label, value, min, max, step = 1, unit = '', onChange }) => (
   <label className="flex flex-col gap-1">
-    <span className="text-[10px] font-semibold text-neutral-500">{label}</span>
+    <span className="text-[11px] font-semibold text-neutral-500">{label}</span>
     <div className="flex items-center gap-1">
       <input
         type="number"
@@ -299,7 +299,7 @@ const NumberField: React.FC<{
         }}
         className="w-full min-h-[44px] sm:min-h-0 text-xs px-2 py-1.5 rounded-lg border border-neutral-200 bg-white text-neutral-800 focus:outline-none focus:border-neutral-500"
       />
-      {unit && <span className="text-[10px] text-neutral-400 w-6 shrink-0">{unit}</span>}
+      {unit && <span className="text-[11px] text-neutral-400 w-6 shrink-0">{unit}</span>}
     </div>
   </label>
 );
@@ -320,7 +320,7 @@ const HeadingEditor: React.FC<{
           <button
             type="button"
             onClick={onReset}
-            className="inline-flex items-center gap-1 text-[10px] text-neutral-500 hover:text-neutral-900 cursor-pointer"
+            className="inline-flex items-center gap-1 text-[11px] text-neutral-500 hover:text-neutral-900 cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" /> Reset
           </button>
@@ -354,7 +354,7 @@ const HeadingEditor: React.FC<{
           onChange={(v) => onChange({ letterSpacing: v })}
         />
         <label className="flex flex-col gap-1">
-          <span className="text-[10px] font-semibold text-neutral-500">Align</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Align</span>
           <select
             value={resolved.align}
             onChange={(e) => onChange({ align: e.target.value as HeadingStyleOverride['align'] })}
@@ -368,7 +368,7 @@ const HeadingEditor: React.FC<{
       </div>
       <div className="flex items-center justify-between gap-3">
         <div className="flex items-center gap-2">
-          <span className="text-[10px] font-semibold text-neutral-500">Colour</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Colour</span>
           <input
             type="color"
             value={normalizeHex(value?.color || resolved.color, '#000000')}
@@ -379,7 +379,7 @@ const HeadingEditor: React.FC<{
             <button
               type="button"
               onClick={() => onChange({ color: undefined })}
-              className="text-[10px] text-neutral-400 hover:text-neutral-700 cursor-pointer"
+              className="text-[11px] text-neutral-400 hover:text-neutral-700 cursor-pointer"
             >
               theme
             </button>
@@ -415,7 +415,7 @@ const BoxColorRow: React.FC<{
     <div className="rounded-lg border border-neutral-200 bg-neutral-50/60 p-2">
       <div className="grid grid-cols-3 gap-2">
         {fields.map((f) => (
-          <label key={f.key} className="flex flex-col gap-1 text-[10px] font-semibold text-neutral-500">
+          <label key={f.key} className="flex flex-col gap-1 text-[11px] font-semibold text-neutral-500">
             {f.label}
             <span className="flex items-center gap-1">
               <input
@@ -425,7 +425,7 @@ const BoxColorRow: React.FC<{
                 className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5 shrink-0"
                 aria-label={`${f.label} colour`}
               />
-              <span className="text-[9px] font-mono text-neutral-400 truncate">
+              <span className="text-[11px] font-mono text-neutral-400 truncate">
                 {colors?.[f.key] ? colors[f.key]!.toUpperCase() : 'Theme'}
               </span>
             </span>
@@ -436,7 +436,7 @@ const BoxColorRow: React.FC<{
         <button
           type="button"
           onClick={onReset}
-          className="mt-2 text-[10px] font-semibold text-neutral-500 hover:text-neutral-900 underline decoration-dotted cursor-pointer"
+          className="mt-2 text-[11px] font-semibold text-neutral-500 hover:text-neutral-900 underline decoration-dotted cursor-pointer"
         >
           Use theme colours again
         </button>
@@ -501,16 +501,16 @@ const BuiltinBoxCard: React.FC<{
           />
           <span className="text-xs font-bold text-neutral-900 truncate">{defaultTitle}</span>
           {isLegacy && (
-            <span className="text-[9px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-500 shrink-0">
+            <span className="text-[11px] font-semibold uppercase tracking-wider px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-500 shrink-0">
               Optional
             </span>
           )}
         </label>
-        <span className="text-[10px] text-neutral-400 shrink-0">{triggerCount} triggers</span>
+        <span className="text-[11px] text-neutral-400 shrink-0">{triggerCount} triggers</span>
       </div>
 
       {!enabled && (
-        <p className="text-[10px] text-neutral-500">
+        <p className="text-[11px] text-neutral-500">
           {isLegacy
             ? 'Off by default. Switch it on to box lines like “So what?” or “THE “SO WHAT?” FACTOR: …”.'
             : 'Off: these labels stay plain text (you can still apply this box by hand from a block’s type tag).'}
@@ -519,7 +519,7 @@ const BuiltinBoxCard: React.FC<{
 
       <div className="space-y-1.5">
         <label className="block">
-          <span className="text-[10px] font-semibold text-neutral-500">Title (blank = show the typed label)</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Title (blank = show the typed label)</span>
           <input
             type="text"
             value={titleDraft}
@@ -536,7 +536,7 @@ const BuiltinBoxCard: React.FC<{
           />
         </label>
         <label className="block">
-          <span className="text-[10px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
           <input
             type="text"
             value={triggerDraft}
@@ -597,19 +597,19 @@ const CustomBoxCard: React.FC<{
   return (
     <div className="rounded-xl border border-amber-200 bg-amber-50/40 p-3 space-y-2" data-custom-box-card={box.id}>
       <div className="flex items-center justify-between gap-2">
-        <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">Custom box</span>
+        <span className="text-[11px] font-bold uppercase tracking-wider text-amber-700">Custom box</span>
         <button
           type="button"
           onClick={onRemove}
           title="Delete this custom box"
-          className="inline-flex items-center gap-1 text-[10px] font-semibold text-neutral-500 hover:text-rose-600 cursor-pointer"
+          className="inline-flex items-center gap-1 text-[11px] font-semibold text-neutral-500 hover:text-rose-600 cursor-pointer"
         >
           <Trash2 className="w-3.5 h-3.5" /> Delete
         </button>
       </div>
       <div className="grid grid-cols-2 gap-2">
         <label className="block">
-          <span className="text-[10px] font-semibold text-neutral-500">Box title</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Box title</span>
           <input
             type="text"
             value={titleDraft}
@@ -622,7 +622,7 @@ const CustomBoxCard: React.FC<{
           />
         </label>
         <label className="block">
-          <span className="text-[10px] font-semibold text-neutral-500">Look (icon)</span>
+          <span className="text-[11px] font-semibold text-neutral-500">Look (icon)</span>
           <select
             value={box.baseType}
             onChange={(e) => onUpdate({ baseType: e.target.value as CalloutType })}
@@ -637,7 +637,7 @@ const CustomBoxCard: React.FC<{
         </label>
       </div>
       <label className="block">
-        <span className="text-[10px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
+        <span className="text-[11px] font-semibold text-neutral-500">Trigger words (comma separated)</span>
         <input
           type="text"
           value={triggerDraft}
@@ -720,7 +720,7 @@ const AddCustomBoxForm: React.FC<{
       >
         <Plus className="w-3.5 h-3.5" /> Add box
       </button>
-      <p className="text-[10px] text-neutral-400">
+      <p className="text-[11px] text-neutral-400">
         The box appears in every block’s type menu and boxes matching lines that start with one of its trigger words.
       </p>
     </div>
@@ -835,7 +835,7 @@ const TypePicker: React.FC<{
               if (groupItems.length === 0) return null;
               return (
                 <div key={group}>
-                  <div className="px-3 pt-2 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                  <div className="px-3 pt-2 pb-1 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                     {group}
                   </div>
                   {groupItems.map((opt) => {
@@ -870,7 +870,7 @@ const TypePicker: React.FC<{
                           >
                             {opt.label}
                           </span>
-                          <span className="block text-[10px] text-neutral-500 truncate">{opt.description}</span>
+                          <span className="block text-[11px] text-neutral-500 truncate">{opt.description}</span>
                         </span>
                         {active && <Check className="w-3.5 h-3.5 text-sky-700 shrink-0 mt-0.5" />}
                       </button>
@@ -921,17 +921,6 @@ function describeBlockKind(block: ParsedBlock): string {
     default:
       return block.type.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
   }
-}
-
-function describeBlockScope(block: ParsedBlock): string {
-  if (block.type === 'callout') {
-    const name = (block.title || BUILTIN_BOX_LABELS[block.calloutType || 'note'] || 'box').trim();
-    return `Type changes this block only. Colours in Boxes apply to every “${name}” box in this document.`;
-  }
-  if (block.type === 'heading-1' || block.type === 'heading-2' || block.type === 'heading-3') {
-    return 'Type changes this block only. Heading styles apply to every heading of that level.';
-  }
-  return 'Type changes this block only. Body text settings apply to the whole document.';
 }
 
 export const DesignPanel: React.FC<DesignPanelProps> = ({
@@ -1197,7 +1186,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
     `inline-flex items-center gap-1 max-w-[170px] min-h-[44px] sm:min-h-0 px-3 sm:px-2.5 py-1 rounded-full border text-[12px] sm:text-[11px] font-semibold cursor-pointer transition-colors ${
       active
         ? 'bg-neutral-950 text-white border-neutral-950'
-        : 'bg-white text-neutral-700 border-neutral-200 hover:border-neutral-400 hover:text-neutral-950'
+        : 'bg-transparent text-neutral-700 border-transparent hover:bg-neutral-200/70 hover:text-neutral-950'
     }`;
 
   const handleSaveLook = (scope: QuickSetScope = 'all') => {
@@ -1308,7 +1297,6 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
     : '';
   const blockMenu = buildBoxMenu(config.boxes);
   const selectedKindLabel = selectedBlock ? describeBlockKind(selectedBlock) : '';
-  const selectedScopeHint = selectedBlock ? describeBlockScope(selectedBlock) : '';
   const hasVisualOverrides = Object.keys(overrides).length > 0 || hasBoxColorOverrides;
 
   return (
@@ -1323,7 +1311,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               key={tab.id}
               type="button"
               onClick={() => onActiveTabChange(tab.id)}
-              className={`flex-1 min-w-[60px] sm:min-w-[52px] min-h-[52px] sm:min-h-0 py-1.5 px-1.5 rounded-lg text-[10.5px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ${
+              className={`flex-1 min-w-[60px] sm:min-w-[52px] min-h-[52px] sm:min-h-0 py-1.5 px-1.5 rounded-lg text-[11px] font-semibold flex flex-col items-center justify-center gap-0.5 transition-all cursor-pointer whitespace-nowrap ${
                 active
                   ? 'bg-white text-neutral-950 shadow-xs border border-neutral-200/80 font-bold'
                   : 'text-neutral-500 hover:text-neutral-900 border border-transparent'
@@ -1349,7 +1337,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-800">
                 <Bookmark className="w-3.5 h-3.5" />
                 Quick sets
-                <span className="px-1.5 py-0.5 rounded-full bg-neutral-200/80 text-[10px] font-semibold text-neutral-600">
+                <span className="px-1.5 py-0.5 rounded-full bg-neutral-200/80 text-[11px] font-semibold text-neutral-600">
                   {quickSets.length}
                 </span>
               </span>
@@ -1360,7 +1348,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             {quickSetsOpen && (
             <div className="p-3 pt-2 space-y-2 border-t border-neutral-200/70">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
               My quick sets
             </span>
             <div ref={scopeMenuRef} className="relative flex items-center">
@@ -1369,7 +1357,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 data-quick-set-save
                 onClick={() => handleSaveLook('all')}
                 title="Save the whole current look as a named set"
-                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-[11px] sm:text-[10px] font-semibold px-3 sm:px-2 py-1 rounded-l-full border border-r-0 border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+                className="inline-flex items-center gap-1 min-h-[44px] sm:min-h-0 text-[11px] sm:text-[11px] font-semibold px-3 sm:px-2 py-1 rounded-l-full border border-r-0 border-neutral-300 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
                 <Bookmark className="w-3 h-3" /> Save look
               </button>
@@ -1392,7 +1380,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   data-quick-set-scope-menu
                   className="absolute right-0 top-full mt-1 z-50 w-48 max-h-[min(60dvh,340px)] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-xl py-1"
                 >
-                  <div className="px-3 pt-1 pb-1 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
+                  <div className="px-3 pt-1 pb-1 text-[11px] font-bold uppercase tracking-wider text-neutral-400">
                     Save only…
                   </div>
                   {QUICK_SET_SCOPES.map((scope) => (
@@ -1407,9 +1395,6 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       {QUICK_SET_SCOPE_LABELS[scope]}
                     </button>
                   ))}
-                  <p className="px-3 pt-1 pb-1 text-[9px] text-neutral-400 leading-snug">
-                    A part changes only its own settings when you apply it.
-                  </p>
                 </div>
               )}
             </div>
@@ -1445,12 +1430,6 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             })}
           </div>
 
-          {quickSets.length === 0 && (
-            <p className="text-[10px] text-neutral-500 leading-snug">
-              Click Save look to keep the whole current design. Apply it to any chapter in one click.
-            </p>
-          )}
-
           <div className="flex flex-wrap items-center gap-1.5" data-quick-set-share>
             <button
               type="button"
@@ -1458,7 +1437,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               onClick={handleShareQuickSets}
               disabled={quickSets.length === 0}
               title="Download your style sets as a file to share with your team"
-              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[10px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-40 disabled:hover:border-neutral-300 cursor-pointer"
+              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-40 disabled:hover:border-neutral-300 cursor-pointer"
             >
               Share sets
             </button>
@@ -1467,7 +1446,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               data-quick-set-share-import
               onClick={() => quickSetFileRef.current?.click()}
               title="Add style sets from a file that a teammate sent"
-              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[10px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+              className="px-2 py-1 rounded-full border border-neutral-300 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
             >
               Import sets
             </button>
@@ -1481,13 +1460,13 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             />
           </div>
           {quickSetMessage && (
-            <p role="status" className="text-[10px] text-neutral-600 leading-snug">
+            <p role="status" className="text-[11px] text-neutral-600 leading-snug">
               {quickSetMessage}
             </p>
           )}
 
           <div className="pt-2 border-t border-neutral-200/70" data-starter-looks>
-            <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
               Starter looks
             </span>
             <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1508,9 +1487,6 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 );
               })}
             </div>
-            <p className="mt-1 text-[10px] text-neutral-400 leading-snug">
-              A starter look sets the whole design. You can change any part after you apply it.
-            </p>
           </div>
 
           {activeSet && (
@@ -1557,24 +1533,19 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     <div className="text-xs font-semibold text-neutral-900 truncate">
                       {activeSet.name}
                       {activeSet.scope !== 'all' && (
-                        <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-sky-700">
+                        <span className="ml-1.5 text-[11px] font-bold uppercase tracking-wider text-sky-700">
                           {QUICK_SET_SCOPE_LABELS[activeSet.scope]}
                         </span>
                       )}
                       {activeIsEdited && (
-                        <span className="ml-1.5 text-[9px] font-bold uppercase tracking-wider text-amber-600">
+                        <span className="ml-1.5 text-[11px] font-bold uppercase tracking-wider text-amber-600">
                           Edited
                         </span>
                       )}
                     </div>
-                    <div className="text-[10px] text-neutral-500 truncate">
+                    <div className="text-[11px] text-neutral-500 truncate">
                       {summarizeQuickSet(activeSet)}
                     </div>
-                    {activeSet.scope !== 'all' && (
-                      <div className="text-[10px] text-neutral-400 truncate">
-                        Changes only {QUICK_SET_SCOPE_LABELS[activeSet.scope]}. Other settings stay.
-                      </div>
-                    )}
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
                     {activeIsEdited && (
@@ -1583,7 +1554,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                         data-quick-set-update={activeSet.name}
                         onClick={() => handleUpdateQuickSet(activeSet)}
                         title="Save the current design into this set"
-                        className="px-2 py-1 rounded-lg bg-neutral-900 text-white text-[10px] font-semibold hover:bg-neutral-800 cursor-pointer"
+                        className="px-2 py-1 rounded-lg bg-neutral-900 text-white text-[11px] font-semibold hover:bg-neutral-800 cursor-pointer"
                       >
                         Update
                       </button>
@@ -1638,13 +1609,13 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
         {selectedBlock && (
           <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2" data-selected-block-card>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-sky-700">
+              <span className="text-[11px] font-bold uppercase tracking-wider text-sky-700">
                 Selected block
               </span>
               <button
                 type="button"
                 onClick={onClearSelection}
-                className="text-[10px] font-semibold px-2 py-0.5 rounded-full border border-sky-200 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+                className="text-[11px] font-semibold px-2 py-0.5 rounded-full border border-sky-200 bg-white text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
               >
                 Whole document
               </button>
@@ -1653,7 +1624,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               {selectedKindLabel}
             </div>
             <div className="block">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Type</span>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">Type</span>
               <div className="mt-1">
                 <TypePicker
                   value={selectedTypeValue}
@@ -1668,7 +1639,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
             {selectedBlock.type === 'image' && onUpdateSelectedBlock && (
               <div className="space-y-1.5 pt-1.5 border-t border-sky-100" data-image-fields>
                 <label className="block">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Alt text</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">Alt text</span>
                   <input
                     type="text"
                     value={selectedBlock.imageAlt || ''}
@@ -1679,7 +1650,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   />
                 </label>
                 <label className="block">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">Caption</span>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">Caption</span>
                   <input
                     type="text"
                     value={selectedBlock.imageCaption || ''}
@@ -1718,7 +1689,6 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 />
               </div>
             )}
-            <p className="text-[10px] text-neutral-500 leading-snug">{selectedScopeHint}</p>
           </div>
         )}
 
@@ -1755,7 +1725,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                         />
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-bold truncate">{th.name}</div>
-                          <div className={`text-[10px] truncate mt-0.5 ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                          <div className={`text-[11px] truncate mt-0.5 ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
                             {th.tagline}
                           </div>
                         </div>
@@ -1800,7 +1770,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                           className="flex-1 text-left text-xs font-semibold text-neutral-800 hover:text-neutral-950 cursor-pointer truncate"
                         >
                           {preset.name}
-                          <span className="block text-[10px] font-normal text-neutral-400">
+                          <span className="block text-[11px] font-normal text-neutral-400">
                             {THEMES[preset.config.theme]?.name || preset.config.theme}
                           </span>
                         </button>
@@ -1847,7 +1817,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   <ColorField label="Box border" value={colors.calloutBorder} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutBorder: v })} />
                   <ColorField label="Box title & icon" value={colors.calloutTitle} fallback={THEMES[config.theme].primaryColor} onChange={(v) => updateColors({ calloutTitle: v })} />
                 </div>
-                <p className="text-[10px] text-neutral-400 mt-1.5">
+                <p className="text-[11px] text-neutral-400 mt-1.5">
                   Used by any box without its own colour. Per-box colours live in the Boxes tab.
                 </p>
               </Section>
@@ -1873,7 +1843,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                         }`}
                       >
                         <div className="text-xs font-bold">{PAGE_SPECS[pf].name}</div>
-                        <div className={`text-[10px] ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                        <div className={`text-[11px] ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
                           {PAGE_SPECS[pf].widthMm} × {PAGE_SPECS[pf].heightMm} mm
                         </div>
                       </button>
@@ -1964,7 +1934,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     { id: 'blank', label: 'Blank' }
                   ]}
                 />
-                <p className="text-[10px] text-neutral-400 mt-1.5">
+                <p className="text-[11px] text-neutral-400 mt-1.5">
                   The mark used for divider blocks (scene breaks).
                 </p>
               </Section>
@@ -2007,7 +1977,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                 <button
                   type="button"
                   onClick={() => updateOverrides({ pageMargin: undefined })}
-                  className="mt-2 text-[10px] text-neutral-500 hover:text-neutral-900 cursor-pointer"
+                  className="mt-2 text-[11px] text-neutral-500 hover:text-neutral-900 cursor-pointer"
                 >
                   Reset margins to default (12.7 mm / 14.8 mm)
                 </button>
@@ -2157,7 +2127,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                         }`}
                       >
                         <div className="text-xs font-bold">{ts.name}</div>
-                        <div className={`text-[10px] ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                        <div className={`text-[11px] ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
                           {ts.description}
                         </div>
                       </button>
@@ -2183,7 +2153,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       aria-label="Page fill percent"
                       className="w-full accent-neutral-900 cursor-pointer"
                     />
-                    <p className="text-[10px] text-neutral-400 mt-1">
+                    <p className="text-[11px] text-neutral-400 mt-1">
                       How much of the free page height gets text. Higher fills the page more. Lower leaves more blank space at the bottom.
                     </p>
                   </div>
@@ -2243,7 +2213,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       onChange={(v) => updateLayout({ splitCards: v })}
                     />
                   </div>
-                  <p className="text-[10px] text-neutral-400">
+                  <p className="text-[11px] text-neutral-400">
                     Turn a split rule off to keep that block on one page. If it does not fit, it moves to the next page. To force a new page before one block, select it and use “Start on a new page”.
                   </p>
                 </div>
@@ -2315,7 +2285,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <div className="flex items-center gap-2">
-                      <span className="text-[10px] font-semibold text-neutral-500">Colour</span>
+                      <span className="text-[11px] font-semibold text-neutral-500">Colour</span>
                       <input
                         type="color"
                         value={normalizeHex(watermark.color, '#6b7280')}
@@ -2353,7 +2323,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     }`}
                   >
                     Theme default
-                    <span className={`block text-[10px] font-normal ${!overrides.bodyFont ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                    <span className={`block text-[11px] font-normal ${!overrides.bodyFont ? 'text-neutral-300' : 'text-neutral-400'}`}>
                       Follows the selected theme / font pairing
                     </span>
                   </button>
@@ -2372,7 +2342,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       >
                         <span className="min-w-0">
                           <span className="block text-xs font-bold truncate">{fp.name}</span>
-                          <span className={`block text-[10px] truncate ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                          <span className={`block text-[11px] truncate ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
                             {fp.body}
                           </span>
                         </span>
@@ -2450,7 +2420,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                     }`}
                   >
                     Theme default
-                    <span className={`block text-[10px] font-normal ${!overrides.headingFont ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                    <span className={`block text-[11px] font-normal ${!overrides.headingFont ? 'text-neutral-300' : 'text-neutral-400'}`}>
                       Follows the selected theme / font pairing
                     </span>
                   </button>
@@ -2469,7 +2439,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       >
                         <span className="min-w-0">
                           <span className="block text-xs font-bold truncate">{fp.name}</span>
-                          <span className={`block text-[10px] truncate ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
+                          <span className={`block text-[11px] truncate ${isSelected ? 'text-neutral-300' : 'text-neutral-400'}`}>
                             {fp.header}
                           </span>
                         </span>
@@ -2539,7 +2509,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                   checked={boxes.autoBoxLabels !== false}
                   onChange={(v) => updateBoxes({ autoBoxLabels: v })}
                 />
-                <p className="text-[10px] text-neutral-400 leading-relaxed">
+                <p className="text-[11px] text-neutral-400 leading-relaxed">
                   Words are kept exactly as typed. Old AI-study labels
                   ({LEGACY_EXCLUDED_LABELS.slice(0, 6).join(', ')}…) stay plain text until you
                   switch their box on or add them as your own box below.
@@ -2630,7 +2600,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       unit="px"
                       onChange={(v) => updateRunningBar('header', { height: v > 0 ? v : undefined })}
                     />
-                    <p className="text-[10px] text-neutral-400 self-end pb-2">
+                    <p className="text-[11px] text-neutral-400 self-end pb-2">
                       0 = automatic height. A larger height adds blank space under the header.
                     </p>
                   </div>
@@ -2645,14 +2615,14 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       onChange={(v) => updateRunningBar('header', { fontSize: v })}
                     />
                     <div className="flex items-end gap-2 pb-1">
-                      <span className="text-[10px] text-neutral-500 pb-1">Colour</span>
+                      <span className="text-[11px] text-neutral-500 pb-1">Colour</span>
                       <input
                         type="color"
                         value={normalizeHex(overrides.header?.color, resolved.header.color)}
                         onChange={(e) => updateRunningBar('header', { color: e.target.value })}
                         className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
                       />
-                      <span className="text-[10px] text-neutral-500 pb-1">Rule</span>
+                      <span className="text-[11px] text-neutral-500 pb-1">Rule</span>
                       <input
                         type="color"
                         value={normalizeHex(overrides.header?.borderColor, resolved.header.borderColor)}
@@ -2693,7 +2663,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       unit="px"
                       onChange={(v) => updateRunningBar('footer', { height: v > 0 ? v : undefined })}
                     />
-                    <p className="text-[10px] text-neutral-400 self-end pb-2">
+                    <p className="text-[11px] text-neutral-400 self-end pb-2">
                       0 = automatic height. A larger height adds blank space above the footer.
                     </p>
                   </div>
@@ -2708,14 +2678,14 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
                       onChange={(v) => updateRunningBar('footer', { fontSize: v })}
                     />
                     <div className="flex items-end gap-2 pb-1">
-                      <span className="text-[10px] text-neutral-500 pb-1">Colour</span>
+                      <span className="text-[11px] text-neutral-500 pb-1">Colour</span>
                       <input
                         type="color"
                         value={normalizeHex(overrides.footer?.color, resolved.footer.color)}
                         onChange={(e) => updateRunningBar('footer', { color: e.target.value })}
                         className="w-7 h-7 rounded cursor-pointer border border-neutral-200 bg-white p-0.5"
                       />
-                      <span className="text-[10px] text-neutral-500 pb-1">Rule</span>
+                      <span className="text-[11px] text-neutral-500 pb-1">Rule</span>
                       <input
                         type="color"
                         value={normalizeHex(overrides.footer?.borderColor, resolved.footer.borderColor)}

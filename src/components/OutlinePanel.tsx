@@ -36,7 +36,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
       )}
       <div className="flex items-center justify-between gap-2 px-4 py-3 border-b border-neutral-100 shrink-0">
         <div className="min-w-0">
-          <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-neutral-400">
+          <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.18em] text-neutral-400">
             <ListTree className="w-3.5 h-3.5" />
             <span>Outline</span>
           </div>
@@ -83,7 +83,7 @@ export const OutlinePanel: React.FC<OutlinePanelProps> = ({
               style={{ paddingLeft: `${10 + entry.level * 12}px` }}
             >
               {entry.level === 0 && (
-                <span className="block text-[9px] font-bold uppercase tracking-[0.16em] text-neutral-400 mb-0.5">
+                <span className="block text-[11px] font-bold uppercase tracking-[0.16em] text-neutral-400 mb-0.5">
                   Chapter
                 </span>
               )}

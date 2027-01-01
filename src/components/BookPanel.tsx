@@ -97,7 +97,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
       aria-label="Book chapters"
       data-testid="book-panel"
     >
-      <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-[0.18em] text-neutral-400">
+      <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.18em] text-neutral-400">
         <BookOpen className="w-3.5 h-3.5" />
         <span>Book</span>
       </div>
@@ -186,7 +186,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
                         : 'text-neutral-600 hover:text-neutral-950'
                     }`}
                   >
-                    <span className="w-4 shrink-0 text-[10px] tabular-nums text-neutral-400">
+                    <span className="w-4 shrink-0 text-[11px] tabular-nums text-neutral-400">
                       {index + 1}
                     </span>
                     <span className="min-w-0 truncate text-xs">{chapter.name}</span>
@@ -265,7 +265,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
         </div>
         {storage && (
           <div className="space-y-1 px-0.5 pt-1" data-testid="storage-meter">
-            <div className="flex items-center justify-between gap-2 text-[10px] text-neutral-500">
+            <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500">
               <span>Saved in this browser</span>
               <span className="tabular-nums">{formatSavedSize(storage.textBytes)} of 5 MB</span>
             </div>
@@ -282,7 +282,7 @@ export const BookPanel: React.FC<BookPanelProps> = ({
               />
             </div>
             {storage.imageCount > 0 && (
-              <p className="text-[10px] text-neutral-400 leading-snug">
+              <p className="text-[11px] text-neutral-400 leading-snug">
                 {storage.imageCount} image{storage.imageCount === 1 ? '' : 's'} (
                 {formatSavedSize(storage.imageBytes)}) kept in the larger image store.
               </p>

@@ -82,7 +82,7 @@ export const WritingGoalBar: React.FC<{
               onChange={(e) => onGoalChange(Number(e.target.value))}
               className="w-full h-8 rounded-lg border border-neutral-200 px-2 text-xs text-neutral-900 outline-none focus:border-neutral-500"
             />
-            <p className="mt-1.5 text-[10px] text-neutral-400 leading-snug">
+            <p className="mt-1.5 text-[11px] text-neutral-400 leading-snug">
               Counts new words added to this chapter each day.{' '}
               {summary.streak > 0
                 ? `Streak: ${summary.streak} day${summary.streak === 1 ? '' : 's'} in a row.`
