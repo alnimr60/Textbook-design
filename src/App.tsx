@@ -252,6 +252,7 @@ export default function App() {
   const [outlineVisible, setOutlineVisible] = useState(true);
   const [designPanelVisible, setDesignPanelVisible] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
+  const [drawerLibraryOpen, setDrawerLibraryOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [emptyTyping, setEmptyTyping] = useState(false);
   const [resetKey, setResetKey] = useState(0);
@@ -1377,7 +1378,10 @@ export default function App() {
     setSheetOpen(true);
   };
 
-  const closeDrawer = () => setDrawerOpen(false);
+  const closeDrawer = () => {
+    setDrawerOpen(false);
+    setDrawerLibraryOpen(false);
+  };
   const closeSheet = () => setSheetOpen(false);
 
   useEffect(() => {
@@ -1715,83 +1719,111 @@ export default function App() {
       <div className="flex justify-center text-[11px] text-neutral-500">
         <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
       </div>
-      <div>
-        <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
-          Templates
+
+      <section
+        className="rounded-xl border border-neutral-200 bg-neutral-50/60 p-3 space-y-2.5"
+        aria-label="Document and file actions"
+        data-drawer-file-actions
+      >
+        <h3 className="text-[11px] font-bold uppercase tracking-wider text-neutral-500">
+          Files and tools
+        </h3>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={handleImportClick}
+            disabled={isImporting}
+            className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+          >
+            {isImporting ? 'Importing…' : 'Import file'}
+          </button>
+          <button
+            type="button"
+            onClick={handleNewDocument}
+            className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+          >
+            New document
+          </button>
+          <button
+            type="button"
+            onClick={() => void handleExportEpub()}
+            disabled={isExporting}
+            className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
+          >
+            Export EPUB
+          </button>
+          <button
+            type="button"
+            onClick={handleSmartQuotes}
+            className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+          >
+            Smart quotes
+          </button>
+          <button
+            type="button"
+            onClick={handleAddImageClick}
+            className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer col-span-2"
+          >
+            Add image
+          </button>
         </div>
-        <div className="flex flex-wrap gap-1.5">
-          {DOCUMENT_TEMPLATES.map((template) => (
-            <button
-              key={template.id}
-              type="button"
-              onClick={() => handleLoadTemplate(template.id)}
-              title={template.description}
-              className="min-h-[44px] px-3 py-2 rounded-lg border border-neutral-200 bg-white text-[12px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
-            >
-              {template.name}
-            </button>
-          ))}
+
+        <div className="pt-2.5 border-t border-neutral-200">
+          <button
+            type="button"
+            onClick={() => setDrawerLibraryOpen((prev) => !prev)}
+            aria-expanded={drawerLibraryOpen}
+            className="w-full flex items-center justify-between gap-2 min-h-[44px] px-1 text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 cursor-pointer"
+          >
+            <span>Start from a template or example</span>
+            <span className="text-[11px] font-medium text-neutral-500">
+              {drawerLibraryOpen ? 'Hide' : 'Show'}
+            </span>
+          </button>
+          {drawerLibraryOpen && (
+            <div className="pt-1.5 space-y-3">
+              <div>
+                <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  Templates
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {DOCUMENT_TEMPLATES.map((template) => (
+                    <button
+                      key={template.id}
+                      type="button"
+                      onClick={() => handleLoadTemplate(template.id)}
+                      title={template.description}
+                      className="min-h-[44px] px-3 py-2 rounded-lg border border-neutral-200 bg-white text-[12px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
+                    >
+                      {template.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="px-1 pb-1.5 text-[10px] font-bold uppercase tracking-wider text-neutral-400">
+                  Examples
+                </div>
+                <div className="space-y-0.5">
+                  {SAMPLE_CHAPTERS.map((sample) => (
+                    <button
+                      key={sample.id}
+                      type="button"
+                      onClick={() => handleLoadSample(sample.id)}
+                      className="w-full text-left px-3 py-2.5 min-h-[48px] rounded-lg hover:bg-neutral-50 active:bg-neutral-100 cursor-pointer block"
+                    >
+                      <span className="block text-xs font-semibold text-neutral-800 truncate">
+                        {sample.name}
+                      </span>
+                      <span className="block text-[11px] text-neutral-400 truncate">{sample.field}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
-      </div>
-      <div>
-        <div className="px-1 pb-1.5 text-[9px] font-bold uppercase tracking-wider text-neutral-400">
-          Examples
-        </div>
-        <div className="space-y-0.5">
-          {SAMPLE_CHAPTERS.map((sample) => (
-            <button
-              key={sample.id}
-              type="button"
-              onClick={() => handleLoadSample(sample.id)}
-              className="w-full text-left px-3 py-2.5 min-h-[48px] rounded-lg hover:bg-neutral-50 active:bg-neutral-100 cursor-pointer block"
-            >
-              <span className="block text-xs font-semibold text-neutral-800 truncate">
-                {sample.name}
-              </span>
-              <span className="block text-[11px] text-neutral-400 truncate">{sample.field}</span>
-            </button>
-          ))}
-        </div>
-      </div>
-      <div className="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          onClick={handleImportClick}
-          disabled={isImporting}
-          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
-        >
-          {isImporting ? 'Importing…' : 'Import file'}
-        </button>
-        <button
-          type="button"
-          onClick={handleNewDocument}
-          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
-        >
-          New document
-        </button>
-        <button
-          type="button"
-          onClick={() => void handleExportEpub()}
-          disabled={isExporting}
-          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-50 cursor-pointer"
-        >
-          Export EPUB
-        </button>
-        <button
-          type="button"
-          onClick={handleSmartQuotes}
-          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer"
-        >
-          Smart quotes
-        </button>
-        <button
-          type="button"
-          onClick={handleAddImageClick}
-          className="min-h-[44px] px-2 rounded-lg border border-neutral-200 bg-white text-[13px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 cursor-pointer col-span-2"
-        >
-          Add image
-        </button>
-      </div>
+      </section>
     </div>
   );
 
