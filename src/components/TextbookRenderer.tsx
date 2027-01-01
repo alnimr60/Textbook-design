@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState, useLayoutEffect } from 'react';
+import { createPortal } from 'react-dom';
 import {
   Info,
   BookOpen,
@@ -155,6 +156,27 @@ const BlockContextMenu: React.FC<{
 }> = ({ x, y, block, boxMenu, onEditText, onChangeType, onStyle, showMove, canMoveUp, canMoveDown, onMoveUp, onMoveDown, showStyle, quickSets, activeQuickSetId, onApplyQuickSet, onClose }) => {
   const [submenuOpen, setSubmenuOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  /** Small delay lets the pointer cross the gap between the menu and the submenu. */
+  const submenuCloseTimer = useRef<number | null>(null);
+  const cancelSubmenuClose = () => {
+    if (submenuCloseTimer.current !== null) {
+      window.clearTimeout(submenuCloseTimer.current);
+      submenuCloseTimer.current = null;
+    }
+  };
+  const openSubmenu = () => {
+    cancelSubmenuClose();
+    setSubmenuOpen(true);
+  };
+  const closeSubmenuSoon = () => {
+    cancelSubmenuClose();
+    submenuCloseTimer.current = window.setTimeout(() => {
+      submenuCloseTimer.current = null;
+      setSubmenuOpen(false);
+    }, 220);
+  };
+
+  useEffect(() => cancelSubmenuClose, []);
 
   useEffect(() => {
     const onPointerDown = (event: Event) => {
@@ -215,7 +237,9 @@ const BlockContextMenu: React.FC<{
 
   const itemClass = 'w-full text-left px-3 py-2.5 sm:py-1.5 min-h-[44px] sm:min-h-0 flex items-center gap-2.5 hover:bg-neutral-100 active:bg-neutral-100 cursor-pointer text-[13px] sm:text-xs text-neutral-800 touch-manipulation';
 
-  return (
+  // Portal to the page body: the page is scaled inside the workspace, which would
+  // scale this fixed menu and clip its submenu. On the body it sits at the pointer.
+  return createPortal(
     <div
       ref={rootRef}
       data-block-context-menu
@@ -261,8 +285,8 @@ const BlockContextMenu: React.FC<{
 
       <div
         className="relative"
-        onMouseEnter={() => setSubmenuOpen(true)}
-        onMouseLeave={() => setSubmenuOpen(false)}
+        onMouseEnter={openSubmenu}
+        onMouseLeave={closeSubmenuSoon}
       >
         <button
           type="button"
@@ -271,7 +295,7 @@ const BlockContextMenu: React.FC<{
           aria-haspopup="menu"
           aria-expanded={submenuOpen}
           className={`${itemClass} justify-between`}
-          onClick={() => setSubmenuOpen((v) => !v)}
+          onClick={openSubmenu}
         >
           <span className="flex items-center gap-2.5">
             <SlidersHorizontalIcon />
@@ -285,6 +309,8 @@ const BlockContextMenu: React.FC<{
             role="menu"
             aria-label="Change type"
             data-type-submenu
+            onMouseEnter={openSubmenu}
+            onMouseLeave={closeSubmenuSoon}
             className="fixed w-[248px] sm:w-[232px] max-h-[min(360px,60vh)] overflow-y-auto overscroll-contain rounded-xl border border-neutral-200 bg-white shadow-xl py-1 z-[81] touch-manipulation"
             style={{ left: submenuLeft, top: submenuTop }}
           >
@@ -366,7 +392,8 @@ const BlockContextMenu: React.FC<{
           </button>
         </>
       )}
-    </div>
+    </div>,
+    document.body
   );
 };
 
