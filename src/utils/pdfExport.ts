@@ -27,7 +27,6 @@ import {
   setTextMatrix,
   showText
 } from 'pdf-lib';
-import 'regenerator-runtime/runtime';
 import fontkit from '@pdf-lib/fontkit';
 import { jsPDF } from 'jspdf';
 import { toPng, toJpeg } from 'html-to-image';
