@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, Camera, ImagePlus, ListTree, Plus, SlidersHorizontal, X } from 'lucide-react';
 import {
   BlockTypeChoice,
@@ -1390,17 +1390,41 @@ export default function App() {
   }, [isDesktop]);
 
   // Phone menu or design sheet open: stop the page behind it from scrolling.
-  // An active fling would otherwise keep moving and swallow touches on the menu.
-  useEffect(() => {
+  // On iPhone, the page can still be moving after a flick. That motion takes the
+  // first touch on the menu, so the menu does not scroll until the page stops.
+  useLayoutEffect(() => {
     if (isDesktop || (!drawerOpen && !sheetOpen)) return;
     const scroller = scrollRef.current;
     if (!scroller) return;
-    const previous = scroller.style.overflow;
-    // Re-assigning scrollTop cancels any running momentum scroll on the page.
-    scroller.scrollTop = scroller.scrollTop;
+
+    const savedTop = scroller.scrollTop;
+    const savedLeft = scroller.scrollLeft;
+    const previousOverflow = scroller.style.overflow;
+    const previousDisplay = scroller.style.display;
+
+    // A real scroll write (new value, then the old one) stops the current motion.
+    scroller.scrollTop = savedTop + 1;
+    scroller.scrollTop = savedTop;
+    scroller.scrollLeft = savedLeft;
     scroller.style.overflow = 'hidden';
+
+    // Take the page scroller out of layout for a moment so the phone drops any
+    // motion that is still running. It comes back at the same place, locked.
+    let restoreTimer: number | null = window.setTimeout(() => {
+      restoreTimer = null;
+      scroller.style.display = previousDisplay;
+      scroller.style.overflow = 'hidden';
+      scroller.scrollTop = savedTop;
+      scroller.scrollLeft = savedLeft;
+    }, 150);
+    scroller.style.display = 'none';
+
     return () => {
-      scroller.style.overflow = previous;
+      if (restoreTimer !== null) window.clearTimeout(restoreTimer);
+      scroller.style.display = previousDisplay;
+      scroller.style.overflow = previousOverflow;
+      scroller.scrollTop = savedTop;
+      scroller.scrollLeft = savedLeft;
     };
   }, [isDesktop, drawerOpen, sheetOpen]);
 

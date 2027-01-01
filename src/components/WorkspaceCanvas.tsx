@@ -151,7 +151,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   useEffect(() => {
     const compute = () => {
       const el = scrollRef.current;
-      if (!el) return;
+      if (!el || el.clientWidth === 0) return;
       const horizontalPadding = isPhone ? 16 : 56;
       const available = Math.max(180, Math.floor(el.clientWidth - horizontalPadding));
       const fit = Math.min(100, Math.max(30, Math.floor((available / sheetWidth) * 100)));
