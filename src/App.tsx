@@ -1893,99 +1893,107 @@ export default function App() {
 
           {/* Desktop status bar: page count + zoom */}
           {isDesktop && (
-            <footer className="shrink-0 min-h-8 px-4 py-1 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 whitespace-nowrap bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
-              <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
-              <span aria-hidden="true">·</span>
-              <span data-testid="page-count" data-preview-pages={previewPageCount} data-staging-pages={stagingPageCount}>
-                {shownPageCount} page{shownPageCount === 1 ? '' : 's'}
-              </span>
-              <span aria-hidden="true">·</span>
-              <div className="flex items-center gap-1" role="group" aria-label="Preview device">
-                {(
-                  [
-                    { id: 'pages', label: 'Pages', title: 'Print pages' },
-                    { id: 'tablet', label: 'Tablet', title: 'Tablet preview' },
-                    { id: 'phone', label: 'Phone', title: 'Phone preview' }
-                  ] as const
-                ).map((device) => (
-                  <button
-                    key={device.id}
-                    type="button"
-                    onClick={() => setPreviewDevice(device.id)}
-                    aria-pressed={previewDevice === device.id}
-                    title={device.title}
-                    className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
-                      previewDevice === device.id
-                        ? 'font-bold text-neutral-900 bg-neutral-100'
-                        : 'hover:text-neutral-900 hover:bg-neutral-50'
-                    }`}
-                  >
-                    {device.label}
-                  </button>
-                ))}
+            <footer className="shrink-0 min-h-9 px-4 py-1 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 whitespace-nowrap bg-white border-t border-neutral-200/80 text-[11px] text-neutral-500 no-print">
+              {/* Left: writing stats */}
+              <div className="flex items-center gap-3">
+                <WritingGoalBar summary={writingInfo} onGoalChange={handleGoalChange} />
+                <span className="w-px h-4 bg-neutral-200" aria-hidden="true" />
+                <span data-testid="page-count" data-preview-pages={previewPageCount} data-staging-pages={stagingPageCount}>
+                  {shownPageCount} page{shownPageCount === 1 ? '' : 's'}
+                </span>
               </div>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() => setFitMode(true)}
-                aria-pressed={fitMode}
-                className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
-                  fitMode
-                    ? 'font-bold text-neutral-900 bg-neutral-100'
-                    : 'hover:text-neutral-900 hover:bg-neutral-50'
-                }`}
-              >
-                Fit width
-              </button>
-              <span aria-hidden="true">·</span>
+
+              {/* Centre: view and zoom */}
+              <div className="flex items-center gap-2 rounded-lg bg-neutral-50 border border-neutral-200/70 px-1.5 py-0.5">
+                <div className="flex items-center gap-0.5" role="group" aria-label="Preview device">
+                  {(
+                    [
+                      { id: 'pages', label: 'Pages', title: 'Print pages' },
+                      { id: 'tablet', label: 'Tablet', title: 'Tablet preview' },
+                      { id: 'phone', label: 'Phone', title: 'Phone preview' }
+                    ] as const
+                  ).map((device) => (
+                    <button
+                      key={device.id}
+                      type="button"
+                      onClick={() => setPreviewDevice(device.id)}
+                      aria-pressed={previewDevice === device.id}
+                      title={device.title}
+                      className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                        previewDevice === device.id
+                          ? 'font-bold text-neutral-900 bg-white shadow-xs'
+                          : 'hover:text-neutral-900 hover:bg-white/70'
+                      }`}
+                    >
+                      {device.label}
+                    </button>
+                  ))}
+                </div>
+                <span className="w-px h-4 bg-neutral-200" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() => setFitMode(true)}
+                  aria-pressed={fitMode}
+                  className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                    fitMode
+                      ? 'font-bold text-neutral-900 bg-white shadow-xs'
+                      : 'hover:text-neutral-900 hover:bg-white/70'
+                  }`}
+                >
+                  Fit width
+                </button>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => zoomBy(-10)}
+                    title="Zoom out"
+                    aria-label="Zoom out"
+                    disabled={!fitMode && manualZoom <= ZOOM_MIN}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-white hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                  >
+                    −
+                  </button>
+                  <span className="w-9 text-center tabular-nums font-semibold text-neutral-700" data-testid="zoom-value">
+                    {effectiveZoom}%
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => zoomBy(10)}
+                    title="Zoom in"
+                    aria-label="Zoom in"
+                    disabled={!fitMode && manualZoom >= ZOOM_MAX}
+                    className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-white hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              {/* Right: add to the page */}
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => zoomBy(-10)}
-                  title="Zoom out"
-                  aria-label="Zoom out"
-                  disabled={!fitMode && manualZoom <= ZOOM_MIN}
-                  className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                  onClick={addBlock}
+                  title="Add a new paragraph block"
+                  aria-label="Add block"
+                  data-testid="desktop-add-block"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
                 >
-                  −
+                  <Plus className="w-3 h-3" />
+                  <span>Add block</span>
                 </button>
-                <span className="w-10 text-center tabular-nums font-semibold text-neutral-700" data-testid="zoom-value">
-                  {effectiveZoom}%
-                </span>
                 <button
                   type="button"
-                  onClick={() => zoomBy(10)}
-                  title="Zoom in"
-                  aria-label="Zoom in"
-                  disabled={!fitMode && manualZoom >= ZOOM_MAX}
-                  className="w-6 h-6 inline-flex items-center justify-center rounded hover:bg-neutral-100 hover:text-neutral-900 disabled:opacity-35 disabled:hover:bg-transparent cursor-pointer"
+                  onClick={handleAddImageClick}
+                  title="Add a local image"
+                  aria-label="Add image"
+                  data-testid="add-image"
+                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
                 >
-                  +
+                  <Plus className="w-3 h-3" />
+                  <span>Add image</span>
                 </button>
               </div>
-              <span aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={addBlock}
-                title="Add a new paragraph block"
-                aria-label="Add block"
-                data-testid="desktop-add-block"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add block</span>
-              </button>
-              <button
-                type="button"
-                onClick={handleAddImageClick}
-                title="Add a local image"
-                aria-label="Add image"
-                data-testid="add-image"
-                className="inline-flex items-center gap-1 px-2 py-0.5 rounded font-semibold text-neutral-600 hover:text-neutral-950 hover:bg-neutral-100 cursor-pointer transition-colors"
-              >
-                <Plus className="w-3 h-3" />
-                <span>Add image</span>
-              </button>
             </footer>
           )}
         </div>
