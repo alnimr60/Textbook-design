@@ -3538,21 +3538,9 @@ async function drawVectorTextOrSvgSafe(fn: () => Promise<void>): Promise<void> {
  * Browser Print / Save as Vector PDF dialog trigger.
  */
 export function exportVectorPdf(chapterTitle?: string): void {
-  const title = (chapterTitle || 'Textbook_Chapter').trim();
-  const originalTitle = document.title;
-  document.title = title;
-
-  try {
-    window.focus();
-    window.print();
-  } catch (err) {
-    console.warn('Direct print failed, falling back to direct PDF export:', err);
-    downloadDirectPdf(title).catch(console.error);
-  } finally {
-    setTimeout(() => {
-      document.title = originalTitle;
-    }, 2000);
-  }
+  // Use the clean print window so the browser prints only the textbook sheets,
+  // not the app chrome. Falls back to the main window if the popup is blocked.
+  openPrintableVectorWindow(chapterTitle);
 }
 
 function collectDocumentStyleTags(): string {
@@ -3769,9 +3757,14 @@ function generatePrintDocumentHtml(
 export function openPrintableVectorWindow(
   chapterTitle?: string,
   pageFormat: string = 'A4',
-  pageOrientation: 'portrait' | 'landscape' = 'portrait'
+  pageOrientation: 'portrait' | 'landscape' = 'portrait',
+  options?: { containerId?: string }
 ): void {
+  const customContainer = options?.containerId
+    ? document.getElementById(options.containerId)
+    : null;
   const container =
+    customContainer ||
     document.getElementById('staging-textbook-sheet') ||
     document.getElementById('manual-textbook-sheet') ||
     document.getElementById('textbook-print-container') ||
