@@ -84,6 +84,7 @@ npm run profile:phone # phone profile of load, preview scroll and large PDF expo
 - `src/utils/documentTemplates.ts` — starter text and looks for the CV, cover
   letter, syllabus, lab report and proposal templates.
 - `docs/next-features-plan.md` — feature plan and checks.
+- `docs/iphone-checks.md` — real iPhone checklist and result table.
 
 ## Export notes
 

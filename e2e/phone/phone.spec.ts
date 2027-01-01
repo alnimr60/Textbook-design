@@ -177,6 +177,32 @@ test('phone PDF button opens export options', async ({ page }) => {
   await expect(page.getByText('Export options').first()).toBeHidden();
 });
 
+test('app opens offline after the first online load', async ({ page, context }) => {
+  // First load registers the service worker. A reload lets it control the page
+  // and fill its cache before the network goes away.
+  await page.evaluate(async () => {
+    if (!('serviceWorker' in navigator)) return;
+    await Promise.race([
+      navigator.serviceWorker.ready,
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), 10_000))
+    ]);
+  });
+  await page.reload();
+  await expect(page.locator('.textbook-page-sheet').first()).toBeVisible({ timeout: 30_000 });
+
+  const controlled = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller));
+  expect(controlled).toBe(true);
+
+  await context.setOffline(true);
+  try {
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await expect(page.locator('.textbook-page-sheet').first()).toBeVisible({ timeout: 30_000 });
+    await expect(page.getByRole('button', { name: 'PDF', exact: true })).toBeVisible();
+  } finally {
+    await context.setOffline(false);
+  }
+});
+
 test('service worker registers in the production build', async ({ page }) => {
   const scriptUrl = await page.evaluate(async () => {
     if (!('serviceWorker' in navigator)) return 'unsupported';
