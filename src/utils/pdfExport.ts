@@ -3087,6 +3087,7 @@ export async function downloadDirectPdf(
     pdfDoc.setModificationDate(new Date());
 
     const outlineEntries: PdfOutlineEntry[] = [];
+    const seenOutlineKeys = new Set<string>();
     const anchorPages: PdfAnchorSheet[] = [];
     const tagPages: TaggedPdfPage[] = [];
 
@@ -3189,15 +3190,29 @@ export async function downloadDirectPdf(
         '[data-block-type="heading-1"], [data-block-type="heading-2"], [data-block-type="heading-3"]'
       );
       for (const el of Array.from(headingEls)) {
+        // Only real chapter headings become bookmarks. Running headers, callout
+        // titles, quiz labels and progress text also carry a heading-* type for
+        // styling, so check that the nearest content block is itself a heading.
+        const block = el.closest<HTMLElement>('[data-block-id]');
+        if (!block) continue;
+        const blockType = block.getAttribute('data-block-type');
+        if (blockType !== 'heading-1' && blockType !== 'heading-2' && blockType !== 'heading-3') continue;
+        // When the wrapper is the heading, el === block; otherwise el is a nested
+        // title and must belong to the same block to count.
+        if (el !== block && !block.contains(el)) continue;
+
         const headingText = (el.textContent || '').replace(/\s+/g, ' ').trim();
         if (!headingText) continue;
-        const bType = el.getAttribute('data-block-type');
+        const bType = block.getAttribute('data-block-type') || el.getAttribute('data-block-type');
         const level = bType === 'heading-1' ? 1 : bType === 'heading-2' ? 2 : 3;
         const r = el.getBoundingClientRect();
         const topPt = Math.max(
           0,
           Math.min(heightPt, heightPt - ((r.top - sheetRect.top) / sheetRect.height) * heightPt)
         );
+        const dedupKey = `${page}-${level}-${headingText}`;
+        if (seenOutlineKeys.has(dedupKey)) continue;
+        seenOutlineKeys.add(dedupKey);
         outlineEntries.push({ title: headingText, level, page, topPt });
       }
     }
