@@ -8,6 +8,7 @@ import {
   Loader2,
   Menu,
   MoreHorizontal,
+  Palette,
   Redo2,
   Search,
   Sparkles,
@@ -27,6 +28,8 @@ export interface TopBarProps {
   title: string;
   outlineVisible: boolean;
   onToggleOutline: () => void;
+  designVisible: boolean;
+  onToggleDesign: () => void;
   onOpenDrawer: () => void;
   canUndo: boolean;
   canRedo: boolean;
@@ -62,6 +65,8 @@ export const TopBar: React.FC<TopBarProps> = ({
   title,
   outlineVisible,
   onToggleOutline,
+  designVisible,
+  onToggleDesign,
   onOpenDrawer,
   canUndo,
   canRedo,
@@ -133,6 +138,18 @@ export const TopBar: React.FC<TopBarProps> = ({
           className={`${iconButton} ${outlineVisible ? 'bg-neutral-100 text-neutral-900' : ''}`}
         >
           <Menu className="w-4 h-4" />
+        </button>
+
+        <button
+          type="button"
+          onClick={onToggleDesign}
+          title={designVisible ? 'Hide design panel' : 'Show design panel'}
+          aria-label={designVisible ? 'Hide design panel' : 'Show design panel'}
+          aria-pressed={designVisible}
+          data-testid="toggle-design-panel"
+          className={`${iconButton} ${designVisible ? 'bg-neutral-100 text-neutral-900' : ''}`}
+        >
+          <Palette className="w-4 h-4" />
         </button>
 
         <div

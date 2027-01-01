@@ -951,6 +951,7 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
   const [renamingQuickSetId, setRenamingQuickSetId] = useState<string | null>(null);
   const [renameQuickSetName, setRenameQuickSetName] = useState('');
   const [scopeMenuOpen, setScopeMenuOpen] = useState(false);
+  const [quickSetsOpen, setQuickSetsOpen] = useState(false);
   const [quickSetMessage, setQuickSetMessage] = useState('');
   const quickSetFileRef = useRef<HTMLInputElement>(null);
   const scopeMenuRef = useRef<HTMLDivElement>(null);
@@ -1337,7 +1338,27 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
 
       {/* Scrollable Content Area */}
       <div className="p-4 overflow-y-auto overscroll-contain flex-1 space-y-4 text-neutral-800">
-        <div className="rounded-2xl border border-neutral-200 bg-neutral-50/70 p-3 space-y-2" data-quick-sets>
+        {activeTab === 'theme' ? (
+          <div className="rounded-xl border border-neutral-200 bg-neutral-50/70" data-quick-sets>
+            <button
+              type="button"
+              onClick={() => setQuickSetsOpen((prev) => !prev)}
+              aria-expanded={quickSetsOpen}
+              className="w-full flex items-center justify-between gap-2 px-3 py-2.5 text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-1.5 text-xs font-bold text-neutral-800">
+                <Bookmark className="w-3.5 h-3.5" />
+                Quick sets
+                <span className="px-1.5 py-0.5 rounded-full bg-neutral-200/80 text-[10px] font-semibold text-neutral-600">
+                  {quickSets.length}
+                </span>
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 text-neutral-400 transition-transform ${quickSetsOpen ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {quickSetsOpen && (
+            <div className="p-3 pt-2 space-y-2 border-t border-neutral-200/70">
           <div className="flex items-center justify-between gap-2">
             <span className="text-[10px] font-bold uppercase tracking-wider text-neutral-500">
               My quick sets
@@ -1592,7 +1613,27 @@ export const DesignPanel: React.FC<DesignPanelProps> = ({
               )}
             </div>
           )}
-        </div>
+            </div>
+            )}
+          </div>
+        ) : (
+          <button
+            type="button"
+            onClick={() => {
+              onActiveTabChange('theme');
+              setQuickSetsOpen(true);
+            }}
+            className="w-full flex items-center justify-between gap-2 px-3 py-2 rounded-xl border border-neutral-200 bg-neutral-50/70 text-xs font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-300 cursor-pointer"
+          >
+            <span className="flex items-center gap-1.5">
+              <Bookmark className="w-3.5 h-3.5" />
+              Quick sets
+            </span>
+            <span className="text-[11px] font-medium text-neutral-500">
+              {quickSets.length} saved · Open Theme
+            </span>
+          </button>
+        )}
 
         {selectedBlock && (
           <div className="rounded-2xl border border-sky-200 bg-sky-50/70 p-3 space-y-2" data-selected-block-card>

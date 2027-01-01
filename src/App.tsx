@@ -250,6 +250,7 @@ export default function App() {
   const [editingMeta, setEditingMeta] = useState<'chapterTitle' | 'chapterNumber' | 'chapterSubtitle' | null>(null);
   const [designTab, setDesignTab] = useState<DesignTab>('theme');
   const [outlineVisible, setOutlineVisible] = useState(true);
+  const [designPanelVisible, setDesignPanelVisible] = useState(true);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sheetOpen, setSheetOpen] = useState(false);
   const [emptyTyping, setEmptyTyping] = useState(false);
@@ -1816,6 +1817,8 @@ export default function App() {
         title={displayTitle}
         outlineVisible={outlineVisible}
         onToggleOutline={() => setOutlineVisible((prev) => !prev)}
+        designVisible={designPanelVisible}
+        onToggleDesign={() => setDesignPanelVisible((prev) => !prev)}
         onOpenDrawer={openDrawer}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -1988,7 +1991,7 @@ export default function App() {
         </div>
 
         {/* Desktop right: permanent design panel */}
-        {isDesktop && (
+        {isDesktop && designPanelVisible && (
           <aside
             className="w-[340px] xl:w-[360px] shrink-0 border-l border-neutral-200/80 bg-white no-print h-full min-h-0 overflow-hidden"
             aria-label="Design"
