@@ -62,6 +62,7 @@ npm test           # unit tests (vitest)
 npm run build      # production build + server bundle
 npm start          # serve the production build
 npm run test:phone # phone browser tests (WebKit, iPhone 13 size, production build)
+npm run test:live  # same phone checks against the live Vercel site (set LIVE_URL to change it)
 npm run lighthouse:mobile # mobile Lighthouse check on the production build
 npm run profile:phone # phone profile of load, preview scroll and large PDF export
 ```
@@ -83,6 +84,8 @@ npm run profile:phone # phone profile of load, preview scroll and large PDF expo
 - `src/utils/epubExport.ts` — EPUB export.
 - `src/utils/documentTemplates.ts` — starter text and looks for the CV, cover
   letter, syllabus, lab report and proposal templates.
+- `lib/fontProxy.ts` — font proxy shared by `server.ts` and the Vercel
+  functions in `api/` (preview font CSS and PDF TrueType files).
 - `docs/next-features-plan.md` — feature plan and checks.
 - `docs/iphone-checks.md` — real iPhone checklist and result table.
 
