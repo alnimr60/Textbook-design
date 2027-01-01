@@ -47,7 +47,8 @@ self.addEventListener('fetch', (event) => {
 
   const isNavigation = req.mode === 'navigate';
   const isFontCss = url.pathname === '/api/fonts.css';
-  const isAsset = /\.(?:js|css|png|jpg|jpeg|svg|webp|woff2?|ttf|otf)$/i.test(url.pathname);
+  // The manifest is in the app shell. Cache it like other files, so an offline start does not fail.
+  const isAsset = /\.(?:js|css|png|jpg|jpeg|svg|webp|woff2?|ttf|otf|webmanifest)$/i.test(url.pathname);
 
   if (isNavigation) {
     event.respondWith(

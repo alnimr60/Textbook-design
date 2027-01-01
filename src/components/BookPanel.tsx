@@ -6,6 +6,7 @@ import {
   FolderOpen,
   Pencil,
   Plus,
+  RotateCcw,
   Trash2,
   Check,
   X
@@ -48,6 +49,9 @@ interface BookPanelProps {
   onDeleteChapter: (id: string) => void;
   onSaveBackup: () => void;
   onOpenBackup: () => void;
+  /** Automatic copy saved on this device before the last big change. */
+  localBackup?: { savedAt: string; name: string } | null;
+  onRestoreLocalBackup: () => void;
   onExportBookPdf: () => void;
 }
 
@@ -67,6 +71,8 @@ export const BookPanel: React.FC<BookPanelProps> = ({
   onDeleteChapter,
   onSaveBackup,
   onOpenBackup,
+  localBackup,
+  onRestoreLocalBackup,
   onExportBookPdf
 }) => {
   const [nameDraft, setNameDraft] = useState<string | null>(null);
@@ -263,6 +269,27 @@ export const BookPanel: React.FC<BookPanelProps> = ({
             <span>Open backup</span>
           </button>
         </div>
+        <button
+          type="button"
+          onClick={onRestoreLocalBackup}
+          disabled={!localBackup}
+          data-testid="restore-local-backup"
+          title={
+            localBackup
+              ? `Restore the copy saved on this device at ${new Date(localBackup.savedAt).toLocaleString()}`
+              : 'A copy is saved on this device before a big change.'
+          }
+          className="min-h-[44px] sm:min-h-0 sm:h-8 inline-flex items-center justify-center gap-1 rounded-lg border border-neutral-200 bg-white text-[11px] font-semibold text-neutral-700 hover:text-neutral-950 hover:border-neutral-400 disabled:opacity-45 disabled:hover:border-neutral-200 disabled:hover:text-neutral-700 disabled:cursor-not-allowed cursor-pointer transition-colors"
+        >
+          <RotateCcw className="w-3 h-3" />
+          <span>Restore last copy</span>
+        </button>
+        {localBackup && (
+          <p className="px-0.5 text-[11px] leading-snug text-neutral-400" data-testid="local-backup-info">
+            Copy from {new Date(localBackup.savedAt).toLocaleString()} ({localBackup.chapters} chapter
+            {localBackup.chapters === 1 ? '' : 's'}).
+          </p>
+        )}
         {storage && (
           <div className="space-y-1 px-0.5 pt-1" data-testid="storage-meter">
             <div className="flex items-center justify-between gap-2 text-[11px] text-neutral-500">

@@ -1,5 +1,5 @@
 import { PDFDocument } from 'pdf-lib';
-import { addPdfOutlines, type PdfExportResult } from './pdfExport';
+import { addPdfOutlines, isPdfExportCancelled, type PdfExportResult } from './pdfExport';
 
 export interface BookPdfChapterInput {
   title: string;
@@ -19,6 +19,16 @@ export interface BookPdfProgress {
 export interface MergeBookOptions {
   /** Add a blank page when a chapter would start on a left-hand (even) page. */
   chapterStartsRecto?: boolean;
+  /** Stops the merge between chapters when the user cancels. */
+  signal?: AbortSignal;
+}
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) {
+    const error = new Error('PDF export cancelled.');
+    error.name = 'PdfExportCancelledError';
+    throw error;
+  }
 }
 
 export async function mergeChapterPdfs(
@@ -36,6 +46,7 @@ export async function mergeChapterPdfs(
   let totalPages = 0;
 
   for (let i = 0; i < chapters.length; i++) {
+    throwIfCancelled(options?.signal);
     const part = chapters[i];
     onProgress?.({
       currentPage: totalPages,
@@ -85,6 +96,7 @@ export async function mergeChapterPdfs(
   }
 
   onProgress?.({ currentPage: totalPages, totalPages, message: 'Saving book PDF…' });
+  throwIfCancelled(options?.signal);
 
   const pdfBytes = await merged.save();
   const blob = new Blob([pdfBytes as unknown as BlobPart], { type: 'application/pdf' });

@@ -42,6 +42,43 @@ async function main() {
   await page.addInitScript(() => {
     try {
       localStorage.setItem('pixelhint:tour:v1', 'done');
+      // Small seeded chapter so the live PDF export step is fast but still has text in several scripts.
+      const text = [
+        'Chapter 1',
+        '',
+        'Learning and the Brain',
+        '',
+        'This short chapter checks that the live site can export a textbook PDF.',
+        'It has plain words, numbers like 42, and some script samples.',
+        '',
+        'Arabic: مرحبا بالعالم',
+        '',
+        'Hindi: नमस्ते दुनिया',
+        '',
+        'Chinese: 你好世界',
+        '',
+        'Emoji: 🎉 📚',
+        '',
+        'Did you know? Sleep helps the brain remember what you learned.'
+      ].join('\n');
+      const chapter = {
+        id: 'ch-live',
+        name: 'Live Chapter',
+        doc: {
+          rawText: text,
+          manualMetadata: {},
+          blockOverrides: {},
+          blockEdits: {},
+          extraBlocks: [],
+          pasteHints: [],
+          autoDetect: true
+        },
+        config: {}
+      };
+      localStorage.setItem(
+        'pixelhint:book:v1',
+        JSON.stringify({ name: 'Live Book', chapters: [chapter], activeChapterId: 'ch-live' })
+      );
     } catch {
       // Ignore storage errors.
     }
@@ -168,6 +205,42 @@ async function main() {
   }
   check('PDF button opens export options', exportOk, exportDetail);
 
+  // Full PDF export on the live site (fonts included).
+  let pdfDetail = '';
+  let pdfOk = false;
+  try {
+    await page.getByRole('button', { name: 'PDF', exact: true }).click();
+    await page.getByText('Export options').first().waitFor({ state: 'visible', timeout: 10_000 });
+    const exportStarted = Date.now();
+    await page.getByRole('button', { name: 'Export', exact: true }).click();
+    // The progress panel with Cancel shows while the export runs.
+    await page.getByTestId('export-progress').waitFor({ state: 'visible', timeout: 10_000 }).catch(() => {});
+    await page.getByText('PDF Ready!').first().waitFor({ state: 'visible', timeout: 180_000 });
+    const exportMs = Date.now() - exportStarted;
+    await page.getByRole('button', { name: /Preview PDF/ }).click();
+    const iframe = page.locator('iframe[src^="blob:"]').first();
+    await iframe.waitFor({ state: 'visible', timeout: 15_000 });
+    const output = await page.evaluate(async () => {
+      const frame = document.querySelector('iframe[src^="blob:"]');
+      const src = frame?.getAttribute('src') || '';
+      const response = await fetch(src);
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      const header = new TextDecoder().decode(bytes.slice(0, 5));
+      return { kb: Math.round(bytes.length / 1024), header, headerOk: header === '%PDF-' };
+    });
+    const warnings = await page.locator('[data-testid="pdf-warnings"]').count();
+    await page.screenshot({ path: path.join(outDir, '05-pdf-ready.png') });
+    await page.getByRole('button', { name: /Hide preview/ }).click();
+    pdfOk = output.headerOk && output.kb > 5 && warnings === 0;
+    pdfDetail = JSON.stringify({ exportMs, ...output, warnings });
+    await page.getByRole('button', { name: 'Close', exact: true }).click();
+    await page.getByText('PDF Ready!').first().waitFor({ state: 'hidden', timeout: 10_000 });
+  } catch (error) {
+    pdfDetail = String(error);
+    pdfOk = false;
+  }
+  check('PDF export on the live site gives a valid PDF file', pdfOk, pdfDetail);
+
   // Service worker registration and offline start.
   let swInfo = { supported: true, controlled: false, scriptUrl: null };
   try {
@@ -201,8 +274,8 @@ async function main() {
     try {
       await page.reload({ waitUntil: 'domcontentloaded', timeout: 30_000 });
       await page.locator('.textbook-page-sheet').first().waitFor({ state: 'visible', timeout: 30_000 });
-      offlineOk = await page.getByRole('button', { name: 'PDF', exact: true }).isVisible();
-      await page.screenshot({ path: path.join(outDir, '05-offline.png') });
+      offlineOk =       await page.getByRole('button', { name: 'PDF', exact: true }).isVisible();
+      await page.screenshot({ path: path.join(outDir, '06-offline.png') });
     } catch (error) {
       offlineDetail = String(error);
     } finally {
@@ -210,6 +283,12 @@ async function main() {
     }
   }
   check('app opens offline after the first online load', offlineOk, offlineDetail);
+
+  // The manifest is in the app shell: an offline start must not fail to load it.
+  const manifestErrors = [...consoleErrors, ...failedRequests].filter((text) =>
+    text.includes('manifest.webmanifest')
+  );
+  check('manifest loads offline without a request error', manifestErrors.length === 0, manifestErrors.join('; '));
 
   // Server routes the app needs: health, preview font CSS and PDF font files.
   try {

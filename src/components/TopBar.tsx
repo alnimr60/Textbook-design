@@ -17,12 +17,7 @@ import {
 } from 'lucide-react';
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
 import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
-
-export interface ExportProgressInfo {
-  current: number;
-  total: number;
-  message?: string;
-}
+import { useExportProgress } from '../hooks/useExportProgress';
 
 export interface TopBarProps {
   title: string;
@@ -43,7 +38,6 @@ export interface TopBarProps {
   onExportEpub: () => void;
   onSmartQuotes: () => void;
   isExporting: boolean;
-  exportProgress: ExportProgressInfo | null;
   isImporting: boolean;
   /** Find and replace button state (desktop). */
   searchOpen?: boolean;
@@ -80,7 +74,6 @@ export const TopBar: React.FC<TopBarProps> = ({
   onExportEpub,
   onSmartQuotes,
   isExporting,
-  exportProgress,
   isImporting,
   searchOpen = false,
   onToggleSearch,
@@ -88,6 +81,7 @@ export const TopBar: React.FC<TopBarProps> = ({
 }) => {
   const [moreOpen, setMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
+  const exportProgress = useExportProgress();
 
   useEffect(() => {
     if (!moreOpen) return;

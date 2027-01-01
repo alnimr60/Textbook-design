@@ -193,14 +193,127 @@ test('app opens offline after the first online load', async ({ page, context }) 
   const controlled = await page.evaluate(() => Boolean(navigator.serviceWorker?.controller));
   expect(controlled).toBe(true);
 
+  const offlineErrors: string[] = [];
+  const onConsole = (msg: { type: () => string; text: () => string }) => {
+    if (msg.type() === 'error') offlineErrors.push(msg.text());
+  };
+  page.on('console', onConsole);
   await context.setOffline(true);
   try {
     await page.reload({ waitUntil: 'domcontentloaded' });
     await expect(page.locator('.textbook-page-sheet').first()).toBeVisible({ timeout: 30_000 });
     await expect(page.getByRole('button', { name: 'PDF', exact: true })).toBeVisible();
+    await page.waitForTimeout(500);
   } finally {
     await context.setOffline(false);
+    page.off('console', onConsole);
   }
+  // The service worker serves the manifest from its cache while offline.
+  expect(offlineErrors.filter((text) => text.includes('manifest.webmanifest'))).toEqual([]);
+});
+
+test('phone PDF export shows progress and can be cancelled', async ({ page }) => {
+  // Seed a chapter long enough that the export is still running when Cancel is tapped.
+  await page.addInitScript(() => {
+    try {
+      const paragraph =
+        'Learning depends on sleep, attention and practice. A short review each day keeps ideas fresh for longer. ';
+      const rawText = ['Chapter 1', '', 'A Long Enough Chapter', '']
+        .concat(Array.from({ length: 160 }, (_, i) => `Paragraph ${i + 1}. ${paragraph.repeat(2)}`))
+        .join('\n\n');
+      const chapter = {
+        id: 'ch-cancel',
+        name: 'Cancel Chapter',
+        doc: {
+          rawText,
+          manualMetadata: {},
+          blockOverrides: {},
+          blockEdits: {},
+          extraBlocks: [],
+          pasteHints: [],
+          autoDetect: true
+        },
+        config: {}
+      };
+      localStorage.setItem(
+        'pixelhint:book:v1',
+        JSON.stringify({ name: 'Cancel Book', chapters: [chapter], activeChapterId: 'ch-cancel' })
+      );
+    } catch {
+      // Ignore storage errors.
+    }
+  });
+  await page.reload();
+  await expect(page.locator('.textbook-page-sheet').first()).toBeVisible({ timeout: 45_000 });
+
+  await page.getByRole('button', { name: 'PDF', exact: true }).click();
+  await expect(page.getByText('Export options').first()).toBeVisible();
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+
+  const progress = page.getByTestId('export-progress');
+  await expect(progress).toBeVisible({ timeout: 10_000 });
+  await progress.getByRole('button', { name: 'Cancel export' }).click();
+
+  await expect(page.getByText('Export cancelled.')).toBeVisible({ timeout: 15_000 });
+  await expect(progress).toBeHidden({ timeout: 15_000 });
+  await expect(page.getByText('PDF Ready!')).toHaveCount(0);
+});
+
+test('device backup copy is saved before New document and can be restored', async ({ page }) => {
+  await page.addInitScript(() => {
+    try {
+      localStorage.setItem('pixelhint:tour:v1', 'done');
+      const chapter = {
+        id: 'ch-backup',
+        name: 'Backup Chapter',
+        doc: {
+          rawText: 'Chapter 1\n\nKeep this important paragraph safe.',
+          manualMetadata: {},
+          blockOverrides: {},
+          blockEdits: {},
+          extraBlocks: [],
+          pasteHints: [],
+          autoDetect: true
+        },
+        config: {}
+      };
+      localStorage.setItem(
+        'pixelhint:book:v1',
+        JSON.stringify({ name: 'Backup Book', chapters: [chapter], activeChapterId: 'ch-backup' })
+      );
+    } catch {
+      // Ignore storage errors.
+    }
+  });
+  await page.reload();
+  await expect(page.locator('.textbook-page-sheet').first()).toBeVisible({ timeout: 30_000 });
+
+  const bottomNav = page.getByRole('navigation', { name: 'Workspace' });
+  const openDrawer = async () => {
+    await bottomNav.getByRole('button', { name: 'Outline and document menu' }).click();
+    const drawer = page.getByRole('dialog', { name: 'Outline and document menu' });
+    await expect(drawer).toBeVisible();
+    return drawer;
+  };
+
+  let drawer = await openDrawer();
+  await expect(drawer.getByTestId('restore-local-backup')).toBeDisabled();
+
+  await drawer.getByRole('button', { name: 'New document', exact: true }).click();
+  await expect(drawer).toBeHidden();
+
+  drawer = await openDrawer();
+  const restore = drawer.getByTestId('restore-local-backup');
+  await expect(restore).toBeEnabled({ timeout: 10_000 });
+
+  page.once('dialog', (dialog) => dialog.accept());
+  await restore.click();
+  await expect(drawer).toBeHidden();
+  await expect
+    .poll(async () => page.evaluate(() => localStorage.getItem('pixelhint:book:v1') || ''), {
+      timeout: 10_000
+    })
+    .toContain('Keep this important paragraph safe.');
 });
 
 test('service worker registers in the production build', async ({ page }) => {

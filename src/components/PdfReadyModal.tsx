@@ -99,6 +99,7 @@ export const PdfReadyModal: React.FC<PdfReadyModalProps> = ({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-full transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />

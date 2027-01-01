@@ -26,7 +26,10 @@ with one theme. The page you see on screen is the page in the PDF.
   delete chapters. **Export book PDF** joins all chapters into one file with a
   bookmark per chapter.
 - **Backup:** **Save backup** writes the whole book (chapters and design) to a
-  `.json` file. **Open backup** loads it again on any computer.
+  `.json` file. **Open backup** loads it again on any computer. Before a big
+  change (new document, template, example, import, chapter delete, opening a
+  backup) the app also keeps one **last copy** on the device in IndexedDB.
+  **Restore last copy** in the Book panel brings it back.
 - **Images:** **Add image** puts a local picture in the page. Large photos are
   downscaled. Set the alt text and caption in the Design panel. Select an image
   and click **Replace image** to swap the picture and keep the text. Image files
@@ -93,6 +96,9 @@ npm run profile:phone # phone profile of load, preview scroll and large PDF expo
 ## Export notes
 
 - **PDF** copies the pages from the screen layout. Preview and export match.
+  A progress panel shows the current page and has a **Cancel export** button.
+  The export stops at the next step. The last save step of a large file can
+  still take a few seconds.
 - **Book PDF** exports each chapter and joins the parts. Bookmarks are added
   for the book and for every heading.
 - **Crop marks and bleed** sit outside the trim size. Turn the option off for

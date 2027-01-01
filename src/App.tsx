@@ -69,7 +69,16 @@ import {
 } from './utils/bookStorage';
 import { useHistory } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
-import { TopBar, type ExportProgressInfo } from './components/TopBar';
+import { setExportProgress } from './utils/exportProgressStore';
+import {
+  loadLocalBackupInfo,
+  readLocalBackup,
+  saveLocalBackup,
+  type LocalBackupInfo
+} from './utils/localBackup';
+import { shouldBlockEdgeTouch, type ScrollState } from './utils/edgeGuard';
+import { TopBar } from './components/TopBar';
+import { ExportProgressBar } from './components/ExportProgressBar';
 import { OutlinePanel } from './components/OutlinePanel';
 import { BookPanel, type BookStorageStatus } from './components/BookPanel';
 import { WorkspaceCanvas } from './components/WorkspaceCanvas';
@@ -262,8 +271,8 @@ export default function App() {
 
   const [isImporting, setIsImporting] = useState(false);
   const [isExporting, setIsExporting] = useState(false);
-  const [exportProgress, setExportProgress] = useState<ExportProgressInfo | null>(null);
   const [pdfReadyResult, setPdfReadyResult] = useState<PdfExportResult | null>(null);
+  const [localBackup, setLocalBackup] = useState<LocalBackupInfo | null>(() => loadLocalBackupInfo());
   const [exportOptionsOpen, setExportOptionsOpen] = useState(false);
   const [exportSettings, setExportSettings] = useState<ExportSettings>(() => {
     try {
@@ -292,6 +301,10 @@ export default function App() {
   const replaceImageInputRef = useRef<HTMLInputElement | null>(null);
   const replaceTargetRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
+  /** Stops a running PDF export when the user taps Cancel. */
+  const exportAbortRef = useRef<AbortController | null>(null);
+  /** Last automatic backup write, so a restore waits for it. */
+  const backupWriteRef = useRef<Promise<unknown>>(Promise.resolve());
 
   /* ------------------------------------------------------------------ */
   /* Parse pipeline: raw text → analysis → blocks → overrides → edits    */
@@ -714,6 +727,16 @@ export default function App() {
     if (persist) setSaveInfo(saveBook(next));
   };
 
+  /** Saves a copy of the current book on this device before a big change. */
+  const keepLocalBackup = () => {
+    const snapshot = snapshotBook();
+    backupWriteRef.current = saveLocalBackup(snapshot)
+      .then((info) => {
+        if (info) setLocalBackup(info);
+      })
+      .catch(() => undefined);
+  };
+
   const selectChapter = (id: string, options?: { save?: boolean }) => {
     const current = bookRef.current;
     if (id === current.activeChapterId) return;
@@ -773,6 +796,7 @@ export default function App() {
       const ok = window.confirm(`Delete "${target.name}"? This cannot be undone.`);
       if (!ok) return;
     }
+    keepLocalBackup();
     const chapters = saved.chapters.filter((c) => c.id !== id);
     if (id === saved.activeChapterId) {
       const nextActive = chapters[Math.min(index, chapters.length - 1)];
@@ -816,6 +840,7 @@ export default function App() {
         showNotice('That file is not a PixelHint book backup.');
         return;
       }
+      keepLocalBackup();
       applyBook(loaded);
       const chapter = activeChapterOf(loaded);
       reset({ doc: chapter.doc, config: chapter.config });
@@ -826,6 +851,35 @@ export default function App() {
       showNotice('Could not read that backup file.');
     } finally {
       if (backupInputRef.current) backupInputRef.current.value = '';
+    }
+  };
+
+  /** Restores the automatic copy saved on this device before the last big change. */
+  const handleRestoreLocalBackup = async () => {
+    if (!localBackup) return;
+    const when = new Date(localBackup.savedAt).toLocaleString();
+    if (typeof window !== 'undefined') {
+      const ok = window.confirm(
+        `Restore the copy saved on this device at ${when}? The current book is kept as the backup copy.`
+      );
+      if (!ok) return;
+    }
+    try {
+      await backupWriteRef.current.catch(() => undefined);
+      const saved = await readLocalBackup();
+      if (!saved) {
+        showNotice('There is no backup copy on this device to restore.');
+        return;
+      }
+      keepLocalBackup();
+      applyBook(saved.book);
+      const chapter = activeChapterOf(saved.book);
+      reset({ doc: chapter.doc, config: chapter.config });
+      resetTransient();
+      setResetKey((k) => k + 1);
+      showNotice(`Restored the copy from ${new Date(saved.info.savedAt).toLocaleTimeString()}.`);
+    } catch {
+      showNotice('Could not restore the backup copy.');
     }
   };
 
@@ -866,6 +920,8 @@ export default function App() {
 
     const previousId = snapshot.activeChapterId;
     setIsExporting(true);
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExportProgress({ current: 0, total: 1, message: 'Exporting book…' });
     try {
       const [{ downloadDirectPdf }, { mergeChapterPdfs, downloadPdfResult }] = await Promise.all([
@@ -892,6 +948,7 @@ export default function App() {
           chapter.config.pageOrientation || 'portrait',
           {
             download: false,
+            signal: controller.signal,
             quality: exportSettings.quality,
             bookmarks: exportSettings.bookmarks,
             password: exportSettings.password || undefined,
@@ -920,7 +977,7 @@ export default function App() {
             message: progress.message
           });
         },
-        { chapterStartsRecto: Boolean(chapters[0]?.config.chapterStartsRecto) }
+        { chapterStartsRecto: Boolean(chapters[0]?.config.chapterStartsRecto), signal: controller.signal }
       );
       const bookWarnings = Array.from(new Set(parts.flatMap((part) => part.warnings)));
       merged.warnings = bookWarnings;
@@ -928,9 +985,14 @@ export default function App() {
       setPdfReadyResult(merged);
       showNotice(`Book PDF exported: ${merged.filename}`);
     } catch (err) {
-      console.error('Book PDF export failed:', err);
-      showNotice('Book PDF export failed. Please try again.');
+      if (err instanceof Error && err.name === 'PdfExportCancelledError') {
+        showNotice('Export cancelled.');
+      } else {
+        console.error('Book PDF export failed:', err);
+        showNotice('Book PDF export failed. Please try again.');
+      }
     } finally {
+      exportAbortRef.current = null;
       selectChapter(previousId, { save: false });
       setIsExporting(false);
       setExportProgress(null);
@@ -942,6 +1004,7 @@ export default function App() {
     pasteHints: PasteHint[],
     manualMetadata?: Partial<ChapterMetadata>
   ) => {
+    keepLocalBackup();
     setResetKey((k) => k + 1);
     resetTransient();
     updateDoc(
@@ -967,6 +1030,7 @@ export default function App() {
   const handleLoadTemplate = (templateId: string) => {
     const template = DOCUMENT_TEMPLATES.find((t) => t.id === templateId);
     if (!template) return;
+    keepLocalBackup();
     setDrawerOpen(false);
     setResetKey((k) => k + 1);
     resetTransient();
@@ -1414,30 +1478,52 @@ export default function App() {
       if (scroller.scrollLeft !== savedLeft) scroller.scrollLeft = savedLeft;
     };
 
-    const isScrollable = (start: Element | null): boolean => {
+    /** Scrollable menu boxes around the touched element, innermost first. */
+    const scrollableChain = (start: Element | null): ScrollState[] => {
+      const chain: ScrollState[] = [];
       let node: HTMLElement | null = start as HTMLElement | null;
       while (node && node !== document.body && node !== document.documentElement) {
         if (node.scrollHeight > node.clientHeight + 1) {
           const oy = window.getComputedStyle(node).overflowY;
-          if (oy === 'auto' || oy === 'scroll') return true;
+          if (oy === 'auto' || oy === 'scroll') {
+            chain.push({
+              scrollTop: node.scrollTop,
+              scrollHeight: node.scrollHeight,
+              clientHeight: node.clientHeight
+            });
+          }
         }
         node = node.parentElement;
       }
-      return false;
+      return chain;
     };
 
+    let touchStartY: number | null = null;
+    const onTouchStart = (e: TouchEvent) => {
+      touchStartY = e.touches.length === 1 ? e.touches[0].clientY : null;
+    };
     const onTouchMove = (e: TouchEvent) => {
-      // Let the open menu, sheet and its menus scroll. Block everything else.
-      if (isScrollable(e.target as Element | null)) return;
-      e.preventDefault();
+      // Pinch zoom: leave the gesture to the browser.
+      if (e.touches.length !== 1) return;
+      const chain = scrollableChain(e.target as Element | null);
+      if (chain.length === 0) {
+        e.preventDefault();
+        return;
+      }
+      // Older iOS Safari ignores overscroll-behavior. Block a drag that pulls a
+      // scroll box past its top or bottom edge, so the page behind stays still.
+      const startY = touchStartY ?? e.touches[0].clientY;
+      if (shouldBlockEdgeTouch(e.touches[0].clientY, startY, chain)) e.preventDefault();
     };
 
     scroller.style.overflow = 'hidden';
     scroller.style.touchAction = 'none';
     scroller.addEventListener('scroll', holdPlace, { passive: true });
+    document.addEventListener('touchstart', onTouchStart, { passive: true });
     document.addEventListener('touchmove', onTouchMove, { passive: false });
 
     return () => {
+      document.removeEventListener('touchstart', onTouchStart);
       document.removeEventListener('touchmove', onTouchMove);
       scroller.removeEventListener('scroll', holdPlace);
       scroller.style.overflow = previousOverflow;
@@ -1493,6 +1579,12 @@ export default function App() {
   /* PDF export                                                          */
   /* ------------------------------------------------------------------ */
 
+  /** Stops the running PDF export, or the export book job, at its next step. */
+  const handleCancelExport = () => {
+    exportAbortRef.current?.abort();
+    setExportProgress({ current: 0, total: 0, message: 'Cancelling export…' });
+  };
+
   const handleExportPdf = async (settings: ExportSettings = exportSettings) => {
     if (isExporting) return;
     setExportSettings(settings);
@@ -1510,6 +1602,8 @@ export default function App() {
     }
 
     setIsExporting(true);
+    const controller = new AbortController();
+    exportAbortRef.current = controller;
     setExportProgress({ current: 0, total: 1, message: 'Preparing pages for export…' });
 
     try {
@@ -1533,6 +1627,7 @@ export default function App() {
         : undefined;
       const options = {
         printHouse,
+        signal: controller.signal,
         quality: settings.quality,
         pageRange: settings.pageRange,
         bookmarks: settings.bookmarks,
@@ -1577,9 +1672,14 @@ export default function App() {
       );
       setPdfReadyResult(result);
     } catch (err) {
-      console.error('PDF export failed:', err);
-      showNotice('PDF export failed. Please try again.');
+      if (err instanceof Error && err.name === 'PdfExportCancelledError') {
+        showNotice('Export cancelled.');
+      } else {
+        console.error('PDF export failed:', err);
+        showNotice('PDF export failed. Please try again.');
+      }
     } finally {
+      exportAbortRef.current = null;
       setIsExporting(false);
       setExportProgress(null);
     }
@@ -1709,6 +1809,8 @@ export default function App() {
       onDeleteChapter={handleDeleteChapter}
       onSaveBackup={handleSaveBackup}
       onOpenBackup={handleOpenBackupClick}
+      localBackup={localBackup}
+      onRestoreLocalBackup={() => void handleRestoreLocalBackup()}
       onExportBookPdf={() => void handleExportBookPdf()}
     />
   );
@@ -1866,7 +1968,6 @@ export default function App() {
         onExportEpub={() => void handleExportEpub()}
         onSmartQuotes={handleSmartQuotes}
         isExporting={isExporting}
-        exportProgress={exportProgress}
         isImporting={isImporting}
         searchOpen={findOpen}
         onToggleSearch={() => setFindOpen((prev) => !prev)}
@@ -2246,6 +2347,9 @@ export default function App() {
         onJumpToBlock={handleReviewJump}
         onChangeBlockType={handleReviewType}
       />
+
+      {/* Export progress and Cancel button */}
+      <ExportProgressBar isExporting={isExporting} onCancel={handleCancelExport} />
 
       {/* PDF ready modal */}
       <PdfExportOptionsModal

@@ -49,6 +49,31 @@ export interface PdfExportResult {
   warnings?: string[];
 }
 
+export const PDF_EXPORT_CANCELLED = 'PdfExportCancelledError';
+
+/** Thrown when the user cancels an export. It is not an export failure. */
+export class PdfExportCancelledError extends Error {
+  constructor() {
+    super('PDF export cancelled.');
+    this.name = PDF_EXPORT_CANCELLED;
+  }
+}
+
+export function isPdfExportCancelled(error: unknown): boolean {
+  return error instanceof Error && error.name === PDF_EXPORT_CANCELLED;
+}
+
+function throwIfCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new PdfExportCancelledError();
+}
+
+/** Lets the page repaint and answer a Cancel tap between export steps. */
+async function pauseForUi(signal?: AbortSignal, ms = 0): Promise<void> {
+  throwIfCancelled(signal);
+  await new Promise<void>((resolve) => setTimeout(resolve, ms));
+  throwIfCancelled(signal);
+}
+
 export const FORMAT_DIMENSIONS_MM: Record<string, { width: number; height: number }> = {
   'A4': { width: 210, height: 297 },
   'Letter': { width: 215.9, height: 279.4 },
@@ -2782,6 +2807,8 @@ export interface PdfExportOptions {
   watermarkText?: string;
   /** Extra PDF document metadata. */
   metadata?: PdfExportMetadata;
+  /** Stops the export between steps when the user cancels. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -2852,6 +2879,8 @@ export async function downloadDirectPdf(
     }
   }
 
+  throwIfCancelled(options?.signal);
+
   const restoreHidden = temporarilyRevealHiddenSheetAncestors(sheets);
   const printContainer = document.getElementById('textbook-print-container');
   const prevTransform = printContainer ? printContainer.style.transform : '';
@@ -2862,6 +2891,7 @@ export async function downloadDirectPdf(
     void printContainer.offsetHeight;
   }
 
+  const signal = options?.signal;
   await new Promise((resolve) => setTimeout(resolve, 60));
 
   const buildRasterPdf = async (): Promise<PdfExportResult> => {
@@ -2884,6 +2914,7 @@ export async function downloadDirectPdf(
       });
 
       for (let i = 0; i < totalPages; i++) {
+        throwIfCancelled(signal);
         const sheet = sheets[i];
         onProgress?.({
           currentPage: i + 1,
@@ -2892,7 +2923,7 @@ export async function downloadDirectPdf(
           message: `Rendering page ${i + 1} of ${totalPages}...`
         });
 
-        await new Promise((resolve) => setTimeout(resolve, 20));
+        await pauseForUi(signal);
         const imgData = await renderSheetToDataUrlFallback(sheet);
         const format = imgData.startsWith('data:image/png') ? 'PNG' : 'JPEG';
 
@@ -2931,6 +2962,7 @@ export async function downloadDirectPdf(
       // The raster path keeps text as page images, so no text is dropped.
       return { blob, blobUrl, filename, totalPages, warnings: [] };
     } catch (rasterErr: any) {
+      if (isPdfExportCancelled(rasterErr)) throw rasterErr;
       onProgress?.({
         currentPage: 0,
         totalPages,
@@ -2942,6 +2974,7 @@ export async function downloadDirectPdf(
   };
 
   try {
+    throwIfCancelled(signal);
     if (options?.quality === 'small' || options?.password) {
       return await buildRasterPdf();
     }
@@ -2979,6 +3012,7 @@ export async function downloadDirectPdf(
     const tagPages: TaggedPdfPage[] = [];
 
     for (let i = 0; i < totalPages; i++) {
+      throwIfCancelled(signal);
       const sheet = sheets[i];
 
       onProgress?.({
@@ -2988,7 +3022,7 @@ export async function downloadDirectPdf(
         message: `Compiling vector page ${i + 1} of ${totalPages}...`
       });
 
-      await new Promise((resolve) => setTimeout(resolve, 15));
+      await pauseForUi(signal);
 
       const sheetRect = sheet.getBoundingClientRect();
       if (sheetRect.width < 10 || sheetRect.height < 10) {
@@ -3017,6 +3051,7 @@ export async function downloadDirectPdf(
 
       // Layer 1: Paper fill, backgrounds, rounded cards, borders, hairline dividers, table rules
       drawVectorBoxesAndBorders(page, sheet, sheetRect, widthPt, heightPt, colorConv);
+      await pauseForUi(signal);
 
       // Layer 1.5: Text watermark drawn as an explicit PDF layer behind page content
       await drawVectorTextOrSvgSafe(() =>
@@ -3050,6 +3085,8 @@ export async function downloadDirectPdf(
         colorConv,
         droppedChars
       );
+
+      await pauseForUi(signal);
 
       // Layer 3.5: Invisible LaTeX source text, selectable and searchable
       if (latexFont) {
@@ -3147,7 +3184,7 @@ export async function downloadDirectPdf(
       message: 'Finalizing vector PDF...'
     });
 
-    await new Promise((resolve) => setTimeout(resolve, 30));
+    await pauseForUi(signal, 30);
 
     const pdfBytes = await pdfDoc.save();
     const blob = new Blob([pdfBytes], { type: 'application/pdf' });
@@ -3185,6 +3222,7 @@ export async function downloadDirectPdf(
       warnings
     };
   } catch (vectorErr) {
+    if (isPdfExportCancelled(vectorErr)) throw vectorErr;
     console.warn('Vector PDF compiler encountered unexpected issue, engaging raster fallback...', vectorErr);
     return await buildRasterPdf();
   } finally {
@@ -3228,6 +3266,7 @@ export async function downloadDirectImages(
   const filenames: string[] = [];
 
   for (let i = 0; i < sheets.length; i++) {
+    throwIfCancelled(options?.signal);
     onProgress?.({
       currentPage: i + 1,
       totalPages: sheets.length,
