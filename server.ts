@@ -1,7 +1,7 @@
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { getFontsCss, getFontTtf } from './lib/fontProxy.ts';
+import { getFontsCss, getFontTtf } from './api/_fontProxy.ts';
 
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
@@ -14,7 +14,7 @@ app.get('/api/health', (_req, res) => {
 });
 
 // Pure Vector PDF TrueType (.ttf) Font Proxy & In-Memory Cache
-// The shared logic lives in lib/fontProxy.ts so Vercel functions use the same code.
+// The shared logic lives in api/_fontProxy.ts so Vercel functions use the same code.
 app.get('/api/fonts.css', async (_req, res) => {
   try {
     const css = await getFontsCss();

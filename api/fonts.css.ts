@@ -1,7 +1,7 @@
 // Vercel serverless function: /api/fonts.css
 // Serves the Google Fonts stylesheet for the preview (same output as server.ts).
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getFontsCss } from '../lib/fontProxy';
+import { getFontsCss } from './_fontProxy';
 
 export default async function handler(_req: IncomingMessage, res: ServerResponse): Promise<void> {
   let css = '/* Google Fonts unavailable */';

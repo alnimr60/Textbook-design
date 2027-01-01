@@ -1,7 +1,7 @@
 // Vercel serverless function: /api/font-ttf?family=...&weight=...&italic=...
 // Serves TrueType font binaries for PDF export (same output as server.ts).
 import type { IncomingMessage, ServerResponse } from 'node:http';
-import { getFontTtf } from '../lib/fontProxy';
+import { getFontTtf } from './_fontProxy';
 
 export default async function handler(req: IncomingMessage, res: ServerResponse): Promise<void> {
   try {
