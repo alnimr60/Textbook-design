@@ -16,7 +16,6 @@ import { applyBlockEdits, mergeBlockEdit } from './utils/blockEdits';
 import { buildBoxMenu, resolveCalloutConfig } from './utils/calloutRules';
 import { applyQuickSet, markActiveQuickSet } from './utils/quickSets';
 import { resolveDocumentStyle } from './utils/styleTokens';
-import { convertDocxFileToRichText } from './utils/richTextImport';
 import { prepareMarkdownForImport } from './utils/markdownImport';
 import { buildImportReport, type ImportReport, type ImportReviewItem } from './utils/importReport';
 import { ImportReportModal } from './components/ImportReportModal';
@@ -34,14 +33,11 @@ import {
 import { applyBlockOrder, moveBlockOrder, moveBlockStep } from './utils/blockOrder';
 import { getPageDimensionsMm } from './utils/pageSizes';
 import { buildOutline, type OutlineEntry } from './utils/outline';
-import {
-  downloadDirectPdf,
-  downloadDirectImages,
-  type PdfExportProgress,
-  type PdfExportResult,
-  type PdfExportImageFormat
+import type {
+  PdfExportProgress,
+  PdfExportResult,
+  PdfExportImageFormat
 } from './utils/pdfExport';
-import { downloadEpub } from './utils/epubExport';
 import { applySmartTypographyToDoc } from './utils/smartTypography';
 import {
   countBlocksWords,
@@ -71,7 +67,6 @@ import {
   type BookState,
   type SaveBookInfo
 } from './utils/bookStorage';
-import { downloadPdfResult, mergeChapterPdfs } from './utils/bookPdf';
 import { useHistory } from './hooks/useHistory';
 import { useMediaQuery } from './hooks/useMediaQuery';
 import { TopBar, type ExportProgressInfo } from './components/TopBar';
@@ -873,6 +868,10 @@ export default function App() {
     setIsExporting(true);
     setExportProgress({ current: 0, total: 1, message: 'Exporting book…' });
     try {
+      const [{ downloadDirectPdf }, { mergeChapterPdfs, downloadPdfResult }] = await Promise.all([
+        import('./utils/pdfExport'),
+        import('./utils/bookPdf')
+      ]);
       const parts: Array<{ title: string; blob: Blob; warnings: string[] }> = [];
       let donePages = 0;
       for (let i = 0; i < chapters.length; i++) {
@@ -1016,6 +1015,7 @@ export default function App() {
       let importedText = '';
       let importedHints: PasteHint[] = [];
       if (lower.endsWith('.docx')) {
+        const { convertDocxFileToRichText } = await import('./utils/richTextImport');
         const imported = await convertDocxFileToRichText(file);
         if (!imported.plainText.trim()) {
           showNotice('That Word file looks empty — nothing to import.');
@@ -1526,6 +1526,7 @@ export default function App() {
         return;
       }
 
+      const { downloadDirectPdf, downloadDirectImages } = await import('./utils/pdfExport');
       const usePrintHouse = settings.preset === 'print' || config.printCropMarks;
       const printHouse = usePrintHouse
         ? { cropMarks: true, bleedMm: config.printBleedMm ?? 3 }
@@ -1618,6 +1619,7 @@ export default function App() {
     try {
       const epubConfig = configRef.current;
       const backText = (epubConfig.backPageText || '').trim();
+      const { downloadEpub } = await import('./utils/epubExport');
       const filename = downloadEpub({
         title: activeMetadata.chapterTitle || 'Untitled chapter',
         chapterNumber: activeMetadata.chapterNumber,

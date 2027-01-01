@@ -8,7 +8,6 @@ import {
 } from '../types';
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
 import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
-import { htmlToPlainTextAndHints } from '../utils/richTextImport';
 import { clampZoom } from '../utils/zoom';
 import { headingToCss, type ResolvedDocumentStyle } from '../utils/styleTokens';
 import {
@@ -477,22 +476,27 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       const html = clipboard.getData('text/html');
       const text = clipboard.getData('text/plain');
 
-      let imported: { plainText: string; hints: PasteHint[] } | null = null;
-      if (html && html.trim()) {
-        try {
-          const rich = htmlToPlainTextAndHints(html);
-          if (rich.plainText.trim()) imported = { plainText: rich.plainText, hints: rich.hints };
-        } catch {
-          imported = null;
-        }
-      }
-      if (!imported && text && text.trim()) {
-        imported = { plainText: text, hints: [] };
-      }
-      if (!imported) return;
+      if ((!html || !html.trim()) && (!text || !text.trim())) return;
 
+      // Read the clipboard now; the event data is gone after an await.
       event.preventDefault();
-      onPasteDocument(imported.plainText, imported.hints);
+      void (async () => {
+        let imported: { plainText: string; hints: PasteHint[] } | null = null;
+        if (html && html.trim()) {
+          try {
+            const { htmlToPlainTextAndHints } = await import('../utils/richTextImport');
+            const rich = htmlToPlainTextAndHints(html);
+            if (rich.plainText.trim()) imported = { plainText: rich.plainText, hints: rich.hints };
+          } catch {
+            imported = null;
+          }
+        }
+        if (!imported && text && text.trim()) {
+          imported = { plainText: text, hints: [] };
+        }
+        if (!imported) return;
+        onPasteDocument(imported.plainText, imported.hints);
+      })();
     };
 
     window.addEventListener('paste', onPaste);
