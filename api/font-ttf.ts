@@ -38,14 +38,22 @@ async function getGoogleFontVariantUrls(family: string): Promise<Map<string, str
   const headers = { 'User-Agent': 'Java/1.8.0_291' };
 
   let css = '';
-  const urlsToTry = [
-    `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,700;1,400;1,700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;500;600;700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;700&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}:wght@400&display=swap`,
-    `https://fonts.googleapis.com/css2?family=${encoded}&display=swap`
-  ];
+  // Cormorant Garamond is embedded whole in PDF export. The css2 (variable) file breaks
+  // pdf-lib's full embedder, so use the legacy static file with Latin Extended-A coverage.
+  const urlsToTry =
+    family === 'Cormorant Garamond'
+      ? [
+          'https://fonts.googleapis.com/css?family=Cormorant+Garamond:400,500,600,700,400italic,500italic,600italic,700italic&subset=latin,latin-ext',
+          `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&display=swap`
+        ]
+      : [
+          `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,500;0,600;0,700;1,400;1,500;1,600;1,700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}:ital,wght@0,400;0,700;1,400;1,700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;500;600;700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}:wght@400;700&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}:wght@400&display=swap`,
+          `https://fonts.googleapis.com/css2?family=${encoded}&display=swap`
+        ];
 
   for (const url of urlsToTry) {
     try {

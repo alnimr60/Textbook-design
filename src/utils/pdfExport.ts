@@ -161,11 +161,18 @@ function getFontFeaturesForFamily(family: string): Record<string, boolean> {
   return family === 'Noto Emoji' ? EMOJI_FONT_FEATURES : PDF_FONT_FEATURES;
 }
 
+// Some families cannot use pdf-lib's glyph subsetting: the subset drops or corrupts
+// glyph outlines. Inter, EB Garamond and Cormorant Garamond render broken letters
+// when subsetted, so they are always embedded whole. The Noto families also stay
+// whole so the Arabic/Hindi/Chinese/emoji copy-and-search overrides keep every glyph.
+const FULL_EMBED_FAMILIES = new Set(['Inter', 'EB Garamond', 'Cormorant Garamond']);
+
 // Large CJK/complex-script fonts keep their full glyph set so the Arabic/Hindi/emoji
-// copy-and-search overrides stay correct. Latin fonts are subsetted to the glyphs
+// copy-and-search overrides stay correct. Other Latin fonts are subsetted to the glyphs
 // actually drawn, which is where most of the file size comes from.
 export function shouldSubsetFontFamily(family: string): boolean {
-  return !/^Noto /i.test(family);
+  if (/^Noto /i.test(family)) return false;
+  return !FULL_EMBED_FAMILIES.has(family);
 }
 
 const RTL_TEXT_PATTERN =

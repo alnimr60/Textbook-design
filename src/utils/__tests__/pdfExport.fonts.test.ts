@@ -17,10 +17,17 @@ describe('shouldSubsetFontFamily', () => {
     expect(shouldSubsetFontFamily('Noto Sans Symbols 2')).toBe(false);
   });
 
-  it('subsets Latin and theme fonts', () => {
+  it('keeps fonts whole when pdf-lib subsetting breaks their glyphs', () => {
+    expect(shouldSubsetFontFamily('Inter')).toBe(false);
+    expect(shouldSubsetFontFamily('EB Garamond')).toBe(false);
+    expect(shouldSubsetFontFamily('Cormorant Garamond')).toBe(false);
+  });
+
+  it('subsets the other Latin and theme fonts', () => {
     expect(shouldSubsetFontFamily('Newsreader')).toBe(true);
-    expect(shouldSubsetFontFamily('Inter')).toBe(true);
-    expect(shouldSubsetFontFamily('EB Garamond')).toBe(true);
+    expect(shouldSubsetFontFamily('Crimson Pro')).toBe(true);
+    expect(shouldSubsetFontFamily('Fira Code')).toBe(true);
+    expect(shouldSubsetFontFamily('Plus Jakarta Sans')).toBe(true);
   });
 });
 
