@@ -68,23 +68,31 @@ body {
     margin: 0;
   }
 
+  /*
+   * The clean export window (body.export-document) has its own isolated print
+   * stylesheet. These app-window rules are scoped so they never hide or move
+   * content inside the exported sheets (nav, header, aside, tables, buttons).
+   */
   html,
-  body,
-  #root,
-  #root > div,
-  main,
-  main > div,
-  #textbook-print-container,
-  #manual-textbook-sheet,
-  #manual-textbook-sheets-container {
+  body:not(.export-document),
+  body:not(.export-document) #root,
+  body:not(.export-document) #root > div,
+  body:not(.export-document) main,
+  body:not(.export-document) main > div,
+  body:not(.export-document) .workspace-print-root,
+  body:not(.export-document) [data-workspace-scroller],
+  body:not(.export-document) #textbook-print-container,
+  body:not(.export-document) #manual-textbook-sheet,
+  body:not(.export-document) #manual-textbook-sheets-container {
     display: block !important;
     position: static !important;
     float: none !important;
     background: #ffffff !important;
     margin: 0 !important;
     padding: 0 !important;
-    width: 100% !important;
+    width: auto !important;
     height: auto !important;
+    max-height: none !important;
     min-height: 0 !important;
     overflow: visible !important;
     transform: none !important;
@@ -94,28 +102,48 @@ body {
     text-size-adjust: none !important;
   }
 
-  /* Force display rules so content is never hidden during print */
-  #textbook-print-container,
-  #manual-textbook-sheet {
+  /* Reset the scroll wrapper and the page stack so every sheet can paginate. */
+  body:not(.export-document) [data-workspace-scroller] {
+    padding: 0 !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    height: auto !important;
+  }
+  body:not(.export-document) #manual-textbook-sheet {
     display: block !important;
     margin: 0 auto !important;
-    transform: none !important;
+  }
+  body:not(.export-document) [data-print-frame] {
+    display: block !important;
+    width: auto !important;
+    height: auto !important;
+    max-height: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+  }
+  body:not(.export-document) #manual-textbook-sheet > div,
+  body:not(.export-document) #manual-textbook-sheet [data-sheet-wrapper] {
+    display: block !important;
+    width: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    gap: 0 !important;
   }
 
-  /* Hide app chrome & staging containers: Navbar, Sidebars, Toolbar, Floating preview pill, toasts, dialogs, staging */
-  nav,
-  aside:not(.textbook-page-sheet aside),
-  header:not(.chapter-opener-header):not(.textbook-page-sheet header),
-  [role="dialog"],
-  .fixed,
-  button:not(.allow-print),
-  .no-print,
-  #textbook-export-staging,
-  #staging-textbook-sheet {
+  /* Hide app chrome and staging: top bar, panels, menus, dialogs, toasts. */
+  body:not(.export-document) nav,
+  body:not(.export-document) aside:not(.textbook-page-sheet aside),
+  body:not(.export-document) header:not(.chapter-opener-header):not(.textbook-page-sheet header),
+  body:not(.export-document) [role="dialog"],
+  body:not(.export-document) .fixed,
+  body:not(.export-document) button:not(.allow-print),
+  body:not(.export-document) .no-print,
+  body:not(.export-document) #textbook-export-staging,
+  body:not(.export-document) #staging-textbook-sheet {
     display: none !important;
   }
 
-  .textbook-page-sheet aside {
+  body:not(.export-document) .textbook-page-sheet aside {
     display: block !important;
     page-break-inside: avoid !important;
     break-inside: avoid !important;
@@ -123,8 +151,13 @@ body {
     -webkit-print-color-adjust: exact !important;
   }
 
-  /* Textbook Page Sheet print styling - Exactly 1 physical page per sheet with ZERO blank pages */
-  .textbook-page-sheet {
+  /*
+   * Keep the sheet's laid-out pixel geometry. Forcing a mm width/height here
+   * reflowed the text and an overflow:hidden box clipped pages or added blank
+   * pages. CSS zoom maps the whole paginated sheet to the physical page size
+   * without changing line breaks; the clean export layer uses a wrapper scale.
+   */
+  body:not(.export-document) .textbook-page-sheet {
     box-shadow: none !important;
     border: none !important;
     margin: 0 auto !important;
@@ -134,36 +167,29 @@ body {
     -webkit-print-color-adjust: exact !important;
     -webkit-text-size-adjust: none !important;
     text-size-adjust: none !important;
-    width: var(--print-page-width, 210mm) !important;
-    max-width: var(--print-page-width, 210mm) !important;
-    height: var(--print-page-height, 297mm) !important;
-    max-height: var(--print-page-height, 297mm) !important;
-    min-height: var(--print-page-height, 297mm) !important;
-    padding: var(--tb-page-padding, 48px 56px 48px 56px) !important;
-    box-sizing: border-box !important;
-    background: var(--tb-page-bg, #ffffff) !important;
-    overflow: hidden !important;
-    display: flex !important;
-    flex-direction: column !important;
-    justify-content: space-between !important;
+    zoom: var(--tb-print-scale, 1);
+  }
+
+  /* One sheet per page; only the final sheet drops its trailing break. */
+  body:not(.export-document) [data-sheet-wrapper] > .textbook-page-sheet {
     page-break-after: always !important;
     break-after: page !important;
   }
-
-  .textbook-page-sheet:last-child,
-  #manual-textbook-sheet > div:last-child > .textbook-page-sheet {
+  body:not(.export-document) [data-sheet-wrapper]:last-child > .textbook-page-sheet {
     page-break-after: auto !important;
     break-after: auto !important;
   }
 
-  /* Prevent table clipping */
-  table, tr, td, th {
+  /* Keep rows intact inside the already-paginated sheets. */
+  body:not(.export-document) table,
+  body:not(.export-document) tr,
+  body:not(.export-document) td,
+  body:not(.export-document) th {
     page-break-inside: avoid !important;
     break-inside: avoid !important;
   }
 
-  /* Suppress scrollbars */
-  body {
+  body:not(.export-document) {
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
   }

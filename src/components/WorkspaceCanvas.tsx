@@ -9,6 +9,7 @@ import {
 import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
 import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
 import { clampZoom } from '../utils/zoom';
+import { getPagePrintGeometry } from '../utils/pageSizes';
 import { headingToCss, type ResolvedDocumentStyle } from '../utils/styleTokens';
 import { sheetFontVariables } from '../utils/fonts';
 import {
@@ -139,7 +140,10 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
         '--tb-body-size': `${docStyle.bodyFontSize}px`,
         '--tb-body-leading': String(docStyle.bodyLineHeight),
         '--tb-body-color': docStyle.bodyTextColor,
-        '--theme-primary': theme.primaryColor
+        '--theme-primary': theme.primaryColor,
+        '--tb-print-scale': String(
+          getPagePrintGeometry(config.pageFormat, config.pageOrientation || 'portrait').scale
+        )
       }) as React.CSSProperties,
     [
       docStyle.bodyFontSize,
@@ -147,7 +151,9 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
       docStyle.bodyTextColor,
       docStyle.bodyFont,
       docStyle.headingFont,
-      theme.primaryColor
+      theme.primaryColor,
+      config.pageFormat,
+      config.pageOrientation
     ]
   );
 
@@ -521,7 +527,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const examples = SAMPLE_CHAPTERS.slice(0, 2);
 
   return (
-    <div className="relative flex-1 min-h-0 bg-[#EFEDE8] overflow-hidden">
+    <div className="workspace-print-root relative flex-1 min-h-0 bg-[#EFEDE8] overflow-hidden">
       <div
         ref={scrollRef}
         data-workspace-scroller
@@ -557,6 +563,7 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
           </div>
         ) : (
         <div
+          data-print-frame
           className="mx-auto shrink-0"
           style={{
             width: `${scaledWidth}px`,

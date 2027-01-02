@@ -46,7 +46,7 @@ import {
   type ResolvedDocumentStyle,
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
-import { getPageDimensionsPx } from '../utils/pageSizes';
+import { getPageDimensionsPx, getPagePrintGeometry } from '../utils/pageSizes';
 import { loadFontsForElement, sheetFontVariables } from '../utils/fonts';
 import {
   loadQuickSetState,
@@ -792,12 +792,14 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
   const fontSizeClass = 'tb-body-type';
 
+  const printGeometry = getPagePrintGeometry(config.pageFormat, config.pageOrientation || 'portrait');
   const cssVars = {
     ...sheetFontVariables(docStyle),
     '--tb-body-size': `${docStyle.bodyFontSize}px`,
     '--tb-body-leading': String(docStyle.bodyLineHeight),
     '--tb-body-color': docStyle.bodyTextColor,
-    '--theme-primary': theme.primaryColor
+    '--theme-primary': theme.primaryColor,
+    '--tb-print-scale': String(printGeometry.scale)
   } as React.CSSProperties;
 
   const measureRef = useRef<HTMLDivElement | null>(null);
@@ -1437,7 +1439,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         // A blank page fills the gap so the next chapter starts on a right-hand page.
         if (page.isBlank) {
           return (
-            <div key={`blank-${page.pageNumber}`} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
+            <div key={`blank-${page.pageNumber}`} data-sheet-wrapper className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
               <div
                 className="textbook-page-sheet bg-white rounded-sm shadow-xl shadow-black/10 border border-[#D4D4CC] print:shadow-none! print:border-none!"
                 data-blank-page
@@ -1467,7 +1469,7 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
         }
 
         return (
-          <div key={page.pageNumber} className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
+          <div key={page.pageNumber} data-sheet-wrapper className="w-full flex flex-col items-center gap-2 print:block print:gap-0">
           {showOverflowWarning && (
             <div
               role="status"

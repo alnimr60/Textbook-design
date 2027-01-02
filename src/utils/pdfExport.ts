@@ -32,6 +32,12 @@ import { jsPDF } from 'jspdf';
 import { toPng, toJpeg } from 'html-to-image';
 import html2canvas from 'html2canvas';
 import { loadFontsForElement } from './fonts';
+import { PAGE_SIZES_MM } from './pageSizes';
+import { parsePageRange } from './pageRange';
+import { openPrintableVectorWindow } from './exportLayer';
+
+export { parsePageRange } from './pageRange';
+export { openPrintableVectorWindow, preopenPrintWindow } from './exportLayer';
 
 export interface PdfExportProgress {
   currentPage: number;
@@ -76,11 +82,7 @@ async function pauseForUi(signal?: AbortSignal, ms = 0): Promise<void> {
 }
 
 export const FORMAT_DIMENSIONS_MM: Record<string, { width: number; height: number }> = {
-  'A4': { width: 210, height: 297 },
-  'Letter': { width: 215.9, height: 279.4 },
-  'Textbook': { width: 185, height: 260 },
-  'CrownQuarto': { width: 189, height: 246 },
-  'TradePaperback': { width: 152, height: 229 }
+  ...PAGE_SIZES_MM
 };
 
 /**
@@ -2891,27 +2893,6 @@ export interface PdfExportOptions {
   signal?: AbortSignal;
 }
 
-/**
- * Parses a 1-based page selection like "1-3,5" into 0-based page indices.
- * Returns null when the input is empty or selects every page.
- */
-export function parsePageRange(input: string | undefined, totalPages: number): Set<number> | null {
-  const text = (input || '').trim();
-  if (!text || totalPages <= 0) return null;
-  const selected = new Set<number>();
-  for (const part of text.split(',')) {
-    const token = part.trim();
-    if (!token) continue;
-    const match = /^(\d+)(?:\s*-\s*(\d+))?$/.exec(token);
-    if (!match) continue;
-    const start = Math.max(1, parseInt(match[1], 10));
-    const end = Math.min(totalPages, parseInt(match[2] ?? match[1], 10));
-    for (let page = start; page <= end; page += 1) selected.add(page - 1);
-  }
-  if (selected.size === 0 || selected.size === totalPages) return null;
-  return selected;
-}
-
 export async function downloadDirectPdf(
   chapterTitle?: string,
   pageFormat: string = 'A4',
@@ -3534,332 +3515,14 @@ async function drawVectorTextOrSvgSafe(fn: () => Promise<void>): Promise<void> {
  * Browser Print / Save as Vector PDF dialog trigger.
  */
 export function exportVectorPdf(chapterTitle?: string): void {
-  // Use the clean print window so the browser prints only the textbook sheets,
+  // Use the clean export layer so the browser prints only the textbook sheets,
   // not the app chrome. Falls back to the main window if the popup is blocked.
-  openPrintableVectorWindow(chapterTitle);
-}
-
-function collectDocumentStyleTags(): string {
-  if (typeof document === 'undefined') return '';
-  const tags: string[] = [];
-  const headNodes = document.head.querySelectorAll('link[rel="stylesheet"], style');
-  headNodes.forEach((node) => {
-    if (node.tagName === 'LINK') {
-      const href = (node as HTMLLinkElement).href;
-      if (href) {
-        tags.push(`<link rel="stylesheet" href="${href.replace(/"/g, '&quot;')}">`);
-      }
-    } else if (node.tagName === 'STYLE') {
-      const cssText = node.textContent || '';
-      if (cssText.trim()) {
-        tags.push(`<style>${cssText}</style>`);
-      }
-    }
-  });
-  return tags.join('\n  ');
-}
-
-/**
- * Generates clean HTML formatted for browser print/vector PDF preview.
- */
-function generatePrintDocumentHtml(
-  title: string,
-  dims: { width: number; height: number },
-  sheetsHtml: string,
-  includePreviewHeader: boolean = false
-): string {
-  const safeTitle = title.replace(/[<>&"]/g, (ch) =>
-    ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;'
-  );
-  const baseHref = (typeof document !== 'undefined' ? document.baseURI : '')
-    .replace(/&/g, '&amp;')
-    .replace(/"/g, '&quot;')
-    .replace(/</g, '&lt;');
-  const compiledStyles = collectDocumentStyleTags();
-
-  const headerHtml = includePreviewHeader
-    ? `<div class="no-print" style="position: sticky; top: 0; left: 0; width: 100%; background: #1c1c1a; color: #fff; padding: 10px 16px; display: flex; flex-wrap: wrap; gap: 10px; justify-content: space-between; align-items: center; z-index: 9999; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; font-size: 13px; box-shadow: 0 2px 8px rgba(0,0,0,0.2);">
-    <div>
-      <span style="font-weight: 600; color: #f4f4f5;">Vector Print Preview</span>
-      <span style="color: #a1a1aa; margin-left: 8px;">— Choose <strong>Save as PDF</strong> in print options</span>
-    </div>
-    <div style="display: flex; gap: 8px; align-items: center;">
-      <button onclick="window.print()" style="background: #2563eb; color: #fff; border: none; padding: 7px 16px; border-radius: 6px; font-weight: 600; font-size: 13px; cursor: pointer;">
-        Print / Save PDF
-      </button>
-      <button onclick="window.close()" style="background: transparent; color: #d4d4f8; border: 1px solid #3f3f46; padding: 6px 12px; border-radius: 6px; font-size: 13px; cursor: pointer;">
-        Close
-      </button>
-    </div>
-  </div>`
-    : '';
-
-  return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${safeTitle}</title>
-  <base href="${baseHref}">
-  ${compiledStyles}
-  <style>
-    @page {
-      size: ${dims.width}mm ${dims.height}mm;
-      margin: 0;
-    }
-    *, *::before, *::after {
-      box-sizing: border-box;
-      -webkit-print-color-adjust: exact !important;
-      print-color-adjust: exact !important;
-    }
-    html, body {
-      margin: 0;
-      padding: 0;
-      min-height: 0;
-      background: #ffffff;
-      font-family: 'Newsreader', serif;
-      -webkit-font-smoothing: antialiased;
-      -webkit-text-size-adjust: none !important;
-      text-size-adjust: none !important;
-    }
-    @media screen {
-      body {
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        background: #f5f5f0;
-        padding-bottom: 40px;
-        overflow-x: auto;
-      }
-      .textbook-page-sheet {
-        margin: 20px auto !important;
-        box-shadow: 0 4px 14px rgba(0,0,0,0.12) !important;
-        width: ${dims.width}mm !important;
-        min-width: ${dims.width}mm !important;
-        min-height: ${dims.height}mm !important;
-      }
-    }
-    .textbook-page-sheet {
-      width: ${dims.width}mm !important;
-      max-width: ${dims.width}mm !important;
-      height: ${dims.height}mm !important;
-      max-height: ${dims.height}mm !important;
-      min-height: ${dims.height}mm !important;
-      padding: var(--tb-page-padding, 48px 56px 48px 56px) !important;
-      background: var(--tb-page-bg, #ffffff) !important;
-      box-sizing: border-box !important;
-      margin: 0 auto !important;
-      border: none !important;
-      box-shadow: none !important;
-      page-break-inside: avoid !important;
-      break-inside: avoid !important;
-      overflow: hidden !important;
-      display: flex !important;
-      flex-direction: column !important;
-      justify-content: space-between !important;
-      page-break-after: always !important;
-      break-after: page !important;
-      -webkit-text-size-adjust: none !important;
-      text-size-adjust: none !important;
-    }
-    .textbook-page-sheet:last-child {
-      page-break-after: auto !important;
-      break-after: auto !important;
-    }
-    @media print {
-      html, body {
-        background: #ffffff !important;
-        margin: 0 !important;
-        padding: 0 !important;
-        width: 100% !important;
-        height: auto !important;
-        min-height: 0 !important;
-        overflow: visible !important;
-        -webkit-text-size-adjust: none !important;
-        text-size-adjust: none !important;
-      }
-      .no-print {
-        display: none !important;
-      }
-      .textbook-page-sheet {
-        margin: 0 auto !important;
-        box-shadow: none !important;
-        border: none !important;
-        width: ${dims.width}mm !important;
-        max-width: ${dims.width}mm !important;
-        height: ${dims.height}mm !important;
-        max-height: ${dims.height}mm !important;
-        min-height: ${dims.height}mm !important;
-        padding: var(--tb-page-padding, 48px 56px 48px 56px) !important;
-        background: var(--tb-page-bg, #ffffff) !important;
-        box-sizing: border-box !important;
-        page-break-inside: avoid !important;
-        break-inside: avoid !important;
-        overflow: hidden !important;
-        display: flex !important;
-        flex-direction: column !important;
-        justify-content: space-between !important;
-        page-break-after: always !important;
-        break-after: page !important;
-        -webkit-text-size-adjust: none !important;
-        text-size-adjust: none !important;
-      }
-      .textbook-page-sheet:last-child {
-        page-break-after: auto !important;
-        break-after: auto !important;
-      }
-      .textbook-page-sheet aside {
-        display: block !important;
-        page-break-inside: avoid !important;
-        break-inside: avoid !important;
-        -webkit-print-color-adjust: exact !important;
-        print-color-adjust: exact !important;
-      }
-    }
-  </style>
-  <script>
-    (function() {
-      var triggered = false;
-      function usedFontSpecs(root) {
-        var usage = new Map();
-        if (!root || typeof document.createTreeWalker !== 'function') return usage;
-        var walker = document.createTreeWalker(root, 4);
-        var node = walker.nextNode();
-        while (node) {
-          var text = node.nodeValue || '';
-          var parent = node.parentElement;
-          if (text && parent) {
-            var style = window.getComputedStyle(parent);
-            if (style && style.display !== 'none' && style.visibility !== 'hidden' && style.fontFamily) {
-              var spec = (style.fontStyle || 'normal') + ' ' + (style.fontWeight || '400') + ' 16px ' + style.fontFamily;
-              var chars = usage.get(spec);
-              if (!chars) {
-                chars = new Set();
-                usage.set(spec, chars);
-              }
-              for (var i = 0; i < text.length; i++) chars.add(text[i]);
-            }
-          }
-          node = walker.nextNode();
-        }
-        return usage;
-      }
-      function waitForImages() {
-        return Promise.all(Array.prototype.map.call(document.images, function(img) {
-          if (img.complete) return Promise.resolve();
-          return new Promise(function(resolve) {
-            img.addEventListener('load', resolve, { once: true });
-            img.addEventListener('error', resolve, { once: true });
-          });
-        }));
-      }
-      function loadUsedFonts() {
-        if (!document.fonts || typeof document.fonts.load !== 'function') {
-          return Promise.resolve();
-        }
-        var usage = usedFontSpecs(document.body);
-        var loads = [];
-        usage.forEach(function(chars, spec) {
-          loads.push(document.fonts.load(spec, Array.from(chars).join('')));
-        });
-        return Promise.allSettled(loads).then(function() {
-          return document.fonts.ready;
-        }).catch(function() {});
-      }
-      function triggerPrint() {
-        if (triggered) return;
-        triggered = true;
-        try {
-          window.focus();
-          window.print();
-        } catch (e) {}
-      }
-      function start() {
-        Promise.all([loadUsedFonts(), waitForImages()]).then(triggerPrint, triggerPrint);
-      }
-      if (document.readyState === 'complete') {
-        start();
-      } else {
-        window.addEventListener('load', start, { once: true });
-      }
-    })();
-  </script>
-</head>
-<body style="margin: 0; padding: 0;">${headerHtml}${sheetsHtml}</body>
-</html>`;
-}
-
-/**
- * Opens a dedicated standalone printable window with selectable vector text.
- */
-export function openPrintableVectorWindow(
-  chapterTitle?: string,
-  pageFormat: string = 'A4',
-  pageOrientation: 'portrait' | 'landscape' = 'portrait',
-  options?: { containerId?: string }
-): void {
-  const customContainer = options?.containerId
-    ? document.getElementById(options.containerId)
-    : null;
-  const container =
-    customContainer ||
-    document.getElementById('staging-textbook-sheet') ||
-    document.getElementById('manual-textbook-sheet') ||
-    document.getElementById('textbook-print-container') ||
-    document.querySelector<HTMLElement>('.textbook-page-sheet');
-
-  const title = (chapterTitle || 'Textbook Chapter').trim();
-  const baseDims = FORMAT_DIMENSIONS_MM[pageFormat] || FORMAT_DIMENSIONS_MM['A4'];
-  const dims =
-    pageOrientation === 'landscape'
-      ? { width: baseDims.height, height: baseDims.width }
-      : baseDims;
-
-  if (!container) {
+  if (!openPrintableVectorWindow(chapterTitle)) {
     try {
       window.focus();
       window.print();
     } catch {
       // ignore
     }
-    return;
   }
-
-  let printWindow: Window | null = null;
-  try {
-    printWindow = window.open('', '_blank', 'width=960,height=1100');
-  } catch {
-    printWindow = null;
-  }
-
-  if (!printWindow) {
-    try {
-      window.focus();
-      window.print();
-    } catch {
-      // ignore
-    }
-    return;
-  }
-
-  const sheets = container.querySelectorAll('.textbook-page-sheet');
-  const sheetsHtml =
-    sheets.length > 0
-      ? Array.from(sheets)
-          .map((s) => {
-            const clone = s.cloneNode(true) as HTMLElement;
-            clone.style.margin = '0 auto';
-            clone.style.boxShadow = 'none';
-            clone.style.border = 'none';
-            clone.style.boxSizing = 'border-box';
-            return clone.outerHTML;
-          })
-          .join('')
-      : container.outerHTML;
-
-  const htmlContent = generatePrintDocumentHtml(title, dims, sheetsHtml, true);
-
-  printWindow.document.open();
-  printWindow.document.write(htmlContent);
-  printWindow.document.close();
 }

@@ -33,6 +33,7 @@ import {
 import { applyBlockOrder, moveBlockOrder, moveBlockStep } from './utils/blockOrder';
 import { getPageDimensionsMm } from './utils/pageSizes';
 import { loadFontsForElement } from './utils/fonts';
+import { openPrintableVectorWindow, preopenPrintWindow } from './utils/exportLayer';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import type {
   PdfExportProgress,
@@ -1590,6 +1591,19 @@ export default function App() {
 
   const handleExportPdf = async (settings: ExportSettings = exportSettings) => {
     if (isExporting) return;
+    // Open the print window now, inside the click gesture, so popups are allowed.
+    const wantsExactBrowser = settings.exportAs === 'pdf' && settings.exportMode === 'browser';
+    const preopenedPrintWindow = wantsExactBrowser ? preopenPrintWindow() : null;
+    let handedOffPrintWindow = false;
+    const discardPreopenedPrintWindow = () => {
+      if (handedOffPrintWindow || !preopenedPrintWindow) return;
+      try {
+        if (!preopenedPrintWindow.closed) preopenedPrintWindow.close();
+      } catch {
+        // ignore
+      }
+    };
+
     setExportSettings(settings);
     try {
       localStorage.setItem('exportSettings', JSON.stringify(settings));
@@ -1616,8 +1630,35 @@ export default function App() {
       // 3. Refuse to export a document with no words.
       const nowDoc = docRef.current;
       if (!nowDoc.rawText.trim() && nowDoc.extraBlocks.every(isEmptyExtraBlock)) {
+        discardPreopenedPrintWindow();
         showNotice('Your chapter is empty — type or paste some text before exporting.');
         return;
+      }
+
+      // Exact preview match: print the same staging sheets from a clean window.
+      if (wantsExactBrowser) {
+        if (preopenedPrintWindow) {
+          const opened = openPrintableVectorWindow(
+            activeMetadata.chapterTitle || 'Textbook_Chapter',
+            config.pageFormat,
+            config.pageOrientation || 'portrait',
+            {
+              containerId: 'staging-textbook-sheet',
+              pageRange: settings.pageRange,
+              watermarkText: settings.watermarkText || undefined,
+              includeToolbar: true,
+              autoPrint: true,
+              window: preopenedPrintWindow
+            }
+          );
+          if (opened) {
+            handedOffPrintWindow = true;
+            showNotice('Print window opened. Choose Save as PDF.');
+            return;
+          }
+        }
+        discardPreopenedPrintWindow();
+        showNotice('Popup blocked; exporting a direct PDF instead.');
       }
 
       const { downloadDirectPdf, downloadDirectImages } = await import('./utils/pdfExport');
@@ -1679,6 +1720,7 @@ export default function App() {
         showNotice('PDF export failed. Please try again.');
       }
     } finally {
+      discardPreopenedPrintWindow();
       exportAbortRef.current = null;
       setIsExporting(false);
       setExportProgress(null);
@@ -1707,10 +1749,8 @@ export default function App() {
     if (active && typeof active.blur === 'function' && (isTypingTarget(active) || editingNow)) {
       active.blur();
     }
-    await new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-    });
-    await new Promise((resolve) => setTimeout(resolve, 80));
+    await nextPaint();
+    await nextPaint();
     const nowDoc = docRef.current;
     if (!nowDoc.rawText.trim() && nowDoc.extraBlocks.every(isEmptyExtraBlock)) {
       showNotice('Your chapter is empty — type or paste some text before exporting.');

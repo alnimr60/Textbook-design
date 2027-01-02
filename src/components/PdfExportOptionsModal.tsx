@@ -1,8 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { X, FileImage, FileText, Lock, Stamp, Bookmark } from 'lucide-react';
 
+export type PdfExportMode = 'browser' | 'direct';
+
 export interface ExportSettings {
   preset: 'print' | 'screen' | 'archive' | 'custom';
+  /** browser = exact preview match via clean print window; direct = in-app PDF writer. */
+  exportMode: PdfExportMode;
   quality: 'searchable' | 'small';
   pageRange: string;
   bookmarks: boolean;
@@ -16,6 +20,7 @@ export interface ExportSettings {
 
 export const DEFAULT_EXPORT_SETTINGS: ExportSettings = {
   preset: 'print',
+  exportMode: 'browser',
   quality: 'searchable',
   pageRange: '',
   bookmarks: true,
@@ -42,6 +47,9 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
   }, [isOpen, initial]);
 
   if (!isOpen) return null;
+
+  const isBrowserPrint = settings.exportAs === 'pdf' && settings.exportMode === 'browser';
+  const directOnlyDisabled = isBrowserPrint ? 'opacity-50' : '';
 
   const update = (patch: Partial<ExportSettings>) =>
     setSettings((prev) => ({ ...prev, ...patch, ...(patch.preset ? {} : { preset: 'custom' }) }));
@@ -97,19 +105,48 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             </select>
           </div>
 
-          <div>
-            <label className="text-xs font-semibold text-neutral-700">Quality</label>
-            <div className="mt-1 flex gap-3">
-              <label className="flex items-center gap-1.5 text-sm">
-                <input type="radio" checked={settings.quality === 'searchable'} onChange={() => update({ quality: 'searchable' })} />
-                Searchable text (vector)
-              </label>
-              <label className="flex items-center gap-1.5 text-sm">
-                <input type="radio" checked={settings.quality === 'small'} onChange={() => update({ quality: 'small' })} />
-                Page images (raster)
-              </label>
+          {settings.exportAs === 'pdf' && (
+            <div>
+              <label className="text-xs font-semibold text-neutral-700">PDF method</label>
+              <select
+                value={settings.exportMode}
+                onChange={(e) =>
+                  setSettings((prev) => ({ ...prev, exportMode: e.target.value as PdfExportMode }))
+                }
+                className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
+              >
+                <option value="browser">Exact match — browser print (recommended)</option>
+                <option value="direct">Direct PDF file (bookmarks, password, print marks)</option>
+              </select>
+              {settings.exportMode === 'browser' ? (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
+                  Opens a clean print window with the exact preview pages. Choose <strong>Save as PDF</strong>.
+                  Bookmarks, password, metadata, crop marks and bleed are only in Direct PDF.
+                </p>
+              ) : (
+                <p className="mt-1.5 text-[11px] leading-relaxed text-neutral-500">
+                  Builds the PDF in the app. Keeps bookmarks, password, metadata and print marks; layout may
+                  differ slightly from the preview.
+                </p>
+              )}
             </div>
-          </div>
+          )}
+
+          {settings.exportAs === 'pdf' && settings.exportMode === 'direct' && (
+            <div>
+              <label className="text-xs font-semibold text-neutral-700">Quality</label>
+              <div className="mt-1 flex gap-3">
+                <label className="flex items-center gap-1.5 text-sm">
+                  <input type="radio" checked={settings.quality === 'searchable'} onChange={() => update({ quality: 'searchable' })} />
+                  Searchable text (vector)
+                </label>
+                <label className="flex items-center gap-1.5 text-sm">
+                  <input type="radio" checked={settings.quality === 'small'} onChange={() => update({ quality: 'small' })} />
+                  Page images (raster)
+                </label>
+              </div>
+            </div>
+          )}
 
           <div>
             <label className="text-xs font-semibold text-neutral-700">Page range (e.g. 1-3,5)</label>
@@ -121,20 +158,26 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             />
           </div>
 
-          <label className="flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={settings.bookmarks} onChange={(e) => update({ bookmarks: e.target.checked })} />
+          <label className={`flex items-center gap-2 text-sm ${directOnlyDisabled}`}>
+            <input
+              type="checkbox"
+              checked={settings.bookmarks}
+              disabled={isBrowserPrint}
+              onChange={(e) => update({ bookmarks: e.target.checked })}
+            />
             <Bookmark className="w-4 h-4 text-neutral-500" /> Include bookmarks
           </label>
 
-          <div>
+          <div className={directOnlyDisabled}>
             <label className="text-xs font-semibold text-neutral-700 flex items-center gap-1.5">
               <Lock className="w-3.5 h-3.5" /> Password (optional)
             </label>
             <input
               type="password"
               value={settings.password}
+              disabled={isBrowserPrint}
               onChange={(e) => update({ password: e.target.value })}
-              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm"
+              className="mt-1 w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm disabled:cursor-not-allowed"
             />
           </div>
 
@@ -149,11 +192,11 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             />
           </div>
 
-          <div className="border-t border-neutral-100 pt-3 space-y-2">
+          <div className={`border-t border-neutral-100 pt-3 space-y-2 ${directOnlyDisabled}`}>
             <p className="text-xs font-semibold text-neutral-700">Metadata</p>
-            <input value={settings.author} onChange={(e) => update({ author: e.target.value })} placeholder="Author" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
-            <input value={settings.subject} onChange={(e) => update({ subject: e.target.value })} placeholder="Subject" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
-            <input value={settings.keywords} onChange={(e) => update({ keywords: e.target.value })} placeholder="Keywords (comma separated)" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm" />
+            <input disabled={isBrowserPrint} value={settings.author} onChange={(e) => update({ author: e.target.value })} placeholder="Author" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm disabled:cursor-not-allowed" />
+            <input disabled={isBrowserPrint} value={settings.subject} onChange={(e) => update({ subject: e.target.value })} placeholder="Subject" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm disabled:cursor-not-allowed" />
+            <input disabled={isBrowserPrint} value={settings.keywords} onChange={(e) => update({ keywords: e.target.value })} placeholder="Keywords (comma separated)" className="w-full h-11 sm:h-9 rounded-lg border border-neutral-200 px-2 text-base sm:text-sm disabled:cursor-not-allowed" />
           </div>
         </div>
 
@@ -167,7 +210,9 @@ export const PdfExportOptionsModal: React.FC<Props> = ({ isOpen, initial, onClos
             className="flex-1 min-h-[44px] sm:min-h-0 sm:h-10 rounded-lg bg-neutral-900 text-white text-sm font-bold hover:bg-neutral-800 flex items-center justify-center gap-2 cursor-pointer"
           >
             {settings.exportAs === 'pdf' ? <FileText className="w-4 h-4" /> : <FileImage className="w-4 h-4" />}
-            Export
+            {settings.exportAs === 'pdf' && settings.exportMode === 'browser'
+              ? 'Continue to print'
+              : 'Export'}
           </button>
         </div>
       </div>

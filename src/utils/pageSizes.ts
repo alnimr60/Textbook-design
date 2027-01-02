@@ -33,3 +33,47 @@ export function getPageDimensionsMm(
   const base = PAGE_SIZES_MM[format] || PAGE_SIZES_MM.A4;
   return orientation === 'landscape' ? { width: base.height, height: base.width } : base;
 }
+
+export const CSS_PX_PER_MM = 96 / 25.4;
+
+export interface PagePrintGeometry {
+  /** Design pixels used by the on-screen sheet (its inner layout never changes). */
+  widthPx: number;
+  heightPx: number;
+  /** Physical page size in millimetres. */
+  widthMm: number;
+  heightMm: number;
+  /** Scale factors that map the design pixels to the physical page. */
+  scaleX: number;
+  scaleY: number;
+  /** One uniform factor for CSS `zoom` on the main-window print fallback. */
+  scale: number;
+}
+
+/**
+ * Maps one laid-out sheet (design px) onto its declared physical page size.
+ *
+ * Sheet layout must not reflow at print time: we scale the already-paginated
+ * sheet as a whole instead of changing its pixel width or font sizes.
+ */
+export function getPagePrintGeometry(
+  format: PageFormat | string,
+  orientation: PageOrientation = 'portrait'
+): PagePrintGeometry {
+  const safeFormat = (Object.prototype.hasOwnProperty.call(PAGE_SIZES_PX, format) ? format : 'A4') as PageFormat;
+  const px = getPageDimensionsPx(safeFormat, orientation);
+  const mm = getPageDimensionsMm(safeFormat, orientation);
+  const targetWidthPx = mm.width * CSS_PX_PER_MM;
+  const targetHeightPx = mm.height * CSS_PX_PER_MM;
+  const scaleX = targetWidthPx / px.width;
+  const scaleY = targetHeightPx / px.height;
+  return {
+    widthPx: px.width,
+    heightPx: px.height,
+    widthMm: mm.width,
+    heightMm: mm.height,
+    scaleX,
+    scaleY,
+    scale: Math.min(scaleX, scaleY)
+  };
+}
