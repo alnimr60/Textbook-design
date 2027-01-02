@@ -31,6 +31,7 @@ import fontkit from '@pdf-lib/fontkit';
 import { jsPDF } from 'jspdf';
 import { toPng, toJpeg } from 'html-to-image';
 import html2canvas from 'html2canvas';
+import { loadFontsForElement } from './fonts';
 
 export interface PdfExportProgress {
   currentPage: number;
@@ -2950,13 +2951,8 @@ export async function downloadDirectPdf(
       : baseDims;
   const title = (chapterTitle || 'Textbook_Chapter').trim();
 
-  if (typeof document !== 'undefined' && document.fonts && document.fonts.ready) {
-    try {
-      await document.fonts.ready;
-    } catch {
-      // proceed if fonts readiness rejects
-    }
-  }
+  // Load only the fonts and characters used on the selected pages before reading glyphs.
+  await loadFontsForElement(container);
 
   throwIfCancelled(options?.signal);
 
@@ -3575,6 +3571,10 @@ function generatePrintDocumentHtml(
   const safeTitle = title.replace(/[<>&"]/g, (ch) =>
     ch === '<' ? '&lt;' : ch === '>' ? '&gt;' : ch === '&' ? '&amp;' : '&quot;'
   );
+  const baseHref = (typeof document !== 'undefined' ? document.baseURI : '')
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;');
   const compiledStyles = collectDocumentStyleTags();
 
   const headerHtml = includePreviewHeader
@@ -3600,8 +3600,7 @@ function generatePrintDocumentHtml(
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>${safeTitle}</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <base href="${baseHref}">
   ${compiledStyles}
   <style>
     @page {
@@ -3721,28 +3720,67 @@ function generatePrintDocumentHtml(
   <script>
     (function() {
       var triggered = false;
+      function usedFontSpecs(root) {
+        var usage = new Map();
+        if (!root || typeof document.createTreeWalker !== 'function') return usage;
+        var walker = document.createTreeWalker(root, 4);
+        var node = walker.nextNode();
+        while (node) {
+          var text = node.nodeValue || '';
+          var parent = node.parentElement;
+          if (text && parent) {
+            var style = window.getComputedStyle(parent);
+            if (style && style.display !== 'none' && style.visibility !== 'hidden' && style.fontFamily) {
+              var spec = (style.fontStyle || 'normal') + ' ' + (style.fontWeight || '400') + ' 16px ' + style.fontFamily;
+              var chars = usage.get(spec);
+              if (!chars) {
+                chars = new Set();
+                usage.set(spec, chars);
+              }
+              for (var i = 0; i < text.length; i++) chars.add(text[i]);
+            }
+          }
+          node = walker.nextNode();
+        }
+        return usage;
+      }
+      function waitForImages() {
+        return Promise.all(Array.prototype.map.call(document.images, function(img) {
+          if (img.complete) return Promise.resolve();
+          return new Promise(function(resolve) {
+            img.addEventListener('load', resolve, { once: true });
+            img.addEventListener('error', resolve, { once: true });
+          });
+        }));
+      }
+      function loadUsedFonts() {
+        if (!document.fonts || typeof document.fonts.load !== 'function') {
+          return Promise.resolve();
+        }
+        var usage = usedFontSpecs(document.body);
+        var loads = [];
+        usage.forEach(function(chars, spec) {
+          loads.push(document.fonts.load(spec, Array.from(chars).join('')));
+        });
+        return Promise.allSettled(loads).then(function() {
+          return document.fonts.ready;
+        }).catch(function() {});
+      }
       function triggerPrint() {
         if (triggered) return;
         triggered = true;
-        setTimeout(function() {
-          try {
-            window.focus();
-            window.print();
-          } catch (e) {}
-        }, 220);
+        try {
+          window.focus();
+          window.print();
+        } catch (e) {}
       }
-      function waitFontsAndPrint() {
-        if (document.fonts && document.fonts.ready) {
-          document.fonts.ready.then(triggerPrint, triggerPrint);
-        } else {
-          triggerPrint();
-        }
+      function start() {
+        Promise.all([loadUsedFonts(), waitForImages()]).then(triggerPrint, triggerPrint);
       }
       if (document.readyState === 'complete') {
-        waitFontsAndPrint();
+        start();
       } else {
-        window.addEventListener('load', waitFontsAndPrint, { once: true });
-        setTimeout(waitFontsAndPrint, 1200);
+        window.addEventListener('load', start, { once: true });
       }
     })();
   </script>

@@ -47,6 +47,7 @@ import {
   type ResolvedHeadingStyle
 } from '../utils/styleTokens';
 import { getPageDimensionsPx } from '../utils/pageSizes';
+import { loadFontsForElement, sheetFontVariables } from '../utils/fonts';
 import {
   loadQuickSetState,
   QUICK_SET_SCOPE_LABELS,
@@ -792,10 +793,10 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
   const fontSizeClass = 'tb-body-type';
 
   const cssVars = {
+    ...sheetFontVariables(docStyle),
     '--tb-body-size': `${docStyle.bodyFontSize}px`,
     '--tb-body-leading': String(docStyle.bodyLineHeight),
     '--tb-body-color': docStyle.bodyTextColor,
-    '--tb-heading-font': headingFont,
     '--theme-primary': theme.primaryColor
   } as React.CSSProperties;
 
@@ -958,9 +959,11 @@ export const TextbookRenderer: React.FC<TextbookRendererProps> = ({
 
     if (typeof document !== 'undefined' && document.fonts) {
       if (document.fonts.ready) {
-        document.fonts.ready.then(handleFontDone);
+        document.fonts.ready.then(handleFontDone, handleFontDone);
       }
       document.fonts.addEventListener?.('loadingdone', handleFontDone);
+      // Only the fonts and characters present in this document are requested.
+      loadFontsForElement(measureRef.current).then(handleFontDone, handleFontDone);
     }
 
     return () => {

@@ -32,6 +32,7 @@ import {
 } from './utils/imageStore';
 import { applyBlockOrder, moveBlockOrder, moveBlockStep } from './utils/blockOrder';
 import { getPageDimensionsMm } from './utils/pageSizes';
+import { loadFontsForElement } from './utils/fonts';
 import { buildOutline, type OutlineEntry } from './utils/outline';
 import type {
   PdfExportProgress,
@@ -165,6 +166,9 @@ function nextPaint(timeoutMs = 120): Promise<void> {
 
 /** Waits until the hidden staging page list has rebuilt and stopped changing. */
 async function waitForStagingReady(timeoutMs = 6000): Promise<void> {
+  await nextPaint();
+  // Load the fonts actually used by the staging sheets before measuring page counts.
+  await loadFontsForElement(document.getElementById('staging-textbook-sheet'));
   await nextPaint();
   await nextPaint();
   const start = performance.now();
@@ -909,7 +913,6 @@ export default function App() {
     if (active && typeof active.blur === 'function') active.blur();
     await nextPaint();
     await nextPaint();
-    await new Promise((resolve) => setTimeout(resolve, 100));
 
     const snapshot = snapshotBook();
     const chapters = snapshot.chapters.filter(chapterHasContent);
@@ -1607,11 +1610,8 @@ export default function App() {
     setExportProgress({ current: 0, total: 1, message: 'Preparing pages for export…' });
 
     try {
-      // 2. Let the committed edit flow through pagination and measurement.
-      await new Promise<void>((resolve) => {
-        requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-      });
-      await new Promise((resolve) => setTimeout(resolve, 100));
+      // 2. Let the committed edit flow through pagination, fonts and measurement.
+      await waitForStagingReady();
 
       // 3. Refuse to export a document with no words.
       const nowDoc = docRef.current;

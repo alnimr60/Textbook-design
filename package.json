@@ -12,6 +12,7 @@
     "lint": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "fonts:download": "node scripts/download-local-fonts.mjs",
     "test:phone": "playwright test",
     "test:live": "node scripts/test-live-phone.mjs",
     "lighthouse:mobile": "npm run build && node scripts/lighthouse-mobile.mjs",

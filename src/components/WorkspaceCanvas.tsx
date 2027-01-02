@@ -10,6 +10,7 @@ import { SAMPLE_CHAPTERS } from '../utils/sampleChapters';
 import { DOCUMENT_TEMPLATES } from '../utils/documentTemplates';
 import { clampZoom } from '../utils/zoom';
 import { headingToCss, type ResolvedDocumentStyle } from '../utils/styleTokens';
+import { sheetFontVariables } from '../utils/fonts';
 import {
   TextbookRenderer,
   type BoxMenuOption,
@@ -134,13 +135,20 @@ export const WorkspaceCanvas: React.FC<WorkspaceCanvasProps> = ({
   const cssVars = useMemo(
     () =>
       ({
+        ...sheetFontVariables(docStyle),
         '--tb-body-size': `${docStyle.bodyFontSize}px`,
         '--tb-body-leading': String(docStyle.bodyLineHeight),
         '--tb-body-color': docStyle.bodyTextColor,
-        '--tb-heading-font': docStyle.headingFont,
         '--theme-primary': theme.primaryColor
       }) as React.CSSProperties,
-    [docStyle.bodyFontSize, docStyle.bodyLineHeight, docStyle.bodyTextColor, docStyle.headingFont, theme.primaryColor]
+    [
+      docStyle.bodyFontSize,
+      docStyle.bodyLineHeight,
+      docStyle.bodyTextColor,
+      docStyle.bodyFont,
+      docStyle.headingFont,
+      theme.primaryColor
+    ]
   );
 
   /* ------------------------------------------------------------------ */
